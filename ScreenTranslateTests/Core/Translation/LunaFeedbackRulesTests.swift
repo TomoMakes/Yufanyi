@@ -499,4 +499,17 @@ import Testing
         #expect(try translate(p, "この問題については今後も慎重に検討を続けていく必要がある。").hasPrefix(miss))
         #expect(!p.isCompleteExactHit("しかし、異端者、の逃走や軍部の甚大な被害など、課題も多かった。"))
     }
+
+    @Test func blankAlternateLineDoesNotCrash() throws {
+        let p = try provider([
+            ("「分かりました皇さん。友達に連絡はしません。」", "好的皇先生，我不会联系朋友的。"),
+        ])
+        // Vision 若对某行输出纯空白/全角空格并附带短候选读法，normalized 后 primary 为空，
+        // 不能在 editDistanceWithin 中触发 1...0 越界闪退
+        let result = try p.translate(
+            text: "　\n「分かりました皇さん。友達に連絡はしません」",
+            lineAlternates: ["　": ["あ", "い"]]
+        )
+        #expect(!result.isEmpty)
+    }
 }

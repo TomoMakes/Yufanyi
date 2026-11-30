@@ -1,6 +1,6 @@
 import Foundation
 
-enum AppVersion {
+nonisolated enum AppVersion {
     static var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1"
     }

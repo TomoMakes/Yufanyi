@@ -269,6 +269,7 @@ final class LunaPretranslationProvider: TranslationProvider {
         for (line, readings) in lineAlternates {
             guard let range = Self.wholeLineRange(of: line, in: text) else { continue }
             let primary = Self.normalized(line)
+            guard !primary.isEmpty else { continue }
             for reading in readings {
                 let key = Self.normalized(reading)
                 guard key != primary, key.count >= primary.count,
@@ -498,7 +499,7 @@ final class LunaPretranslationProvider: TranslationProvider {
             let loose = Self.looseKey(adjusted)
             let stem = Self.stemKey(loose)
             let letters = Self.letterCount(stem)
-            let tail = loose[stem.endIndex...]
+            let tail = loose.dropFirst(stem.count)
             let shortDashNarration = letters == 3
                 && !stem.contains(where: { "「」『』()（）".contains($0) })
                 && tail.contains(where: { "―─—–ー一-".contains($0) })
@@ -1744,6 +1745,8 @@ final class LunaPretranslationProvider: TranslationProvider {
     private static func editDistanceWithin(_ a: String, _ b: String, limit: Int) -> Int? {
         let x = Array(a), y = Array(b)
         guard abs(x.count - y.count) <= limit else { return nil }
+        if x.isEmpty { return y.count <= limit ? y.count : nil }
+        if y.isEmpty { return x.count <= limit ? x.count : nil }
         var previous = Array(0...y.count)
         for i in 1...x.count {
             var next = Array(repeating: limit + 1, count: y.count + 1)
