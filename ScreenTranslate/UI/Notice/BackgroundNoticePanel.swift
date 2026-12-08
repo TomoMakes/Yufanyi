@@ -7,6 +7,7 @@ import SwiftUI
 final class BackgroundNoticePanel: NSPanel {
     var onDidClose: (() -> Void)?
     private var dismissTask: Task<Void, Never>?
+    private var didClose = false
 
     init(onOpenSettings: @escaping () -> Void) {
         super.init(
@@ -32,6 +33,8 @@ final class BackgroundNoticePanel: NSPanel {
     /// 화면 위쪽 가운데(메뉴바 바로 아래)에 띄우고 duration 뒤에 사라진다.
     func present(on screen: NSScreen?, for duration: Duration = .seconds(6)) {
         guard let screen = screen ?? NSScreen.main else { return }
+        didClose = false
+        dismissTask?.cancel()
         let visible = screen.visibleFrame
         setFrameOrigin(NSPoint(x: visible.midX - frame.width / 2, y: visible.maxY - frame.height - 12))
 
@@ -59,12 +62,20 @@ final class BackgroundNoticePanel: NSPanel {
                 self?.close()
             }
         })
+        // Fallback in case WindowServer or display sleep skips the animation completion handler.
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            self?.close()
+        }
     }
 
     override func close() {
         dismissTask?.cancel()
         dismissTask = nil
         super.close()
+        guard !didClose else { return }
+        didClose = true
         onDidClose?()
     }
 

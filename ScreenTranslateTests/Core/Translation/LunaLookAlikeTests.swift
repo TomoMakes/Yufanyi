@@ -30,6 +30,7 @@ import Testing
         ("「っつーか」", "「话说」"),
         ("話に入る", "插话"),
         ("「あの、失礼ですが稀モノをお探しなのでしょうか？」", "「那个，不好意思，请问您是在找稀有之物吗？」"),
+        ("「済まない、柘榴……」", "「对不起，柘榴……」"),
     ]
 
     @Test func swapsALookAlikeBackWhenEnabled() throws {
@@ -37,11 +38,13 @@ import Testing
         #expect(try provider.translate(text: "「・・・・・・もしかして化科さんに恋人が?」", lineAlternates: [:])
             == "「……难道仁科先生有恋人了？」")
         #expect(try provider.translate(text: "「つつーか」", lineAlternates: [:]) == "「话说」")
+        #expect(try provider.translate(text: "「済まない、拓榴……」", lineAlternates: [:]) == "「对不起，柘榴……」")
     }
 
     @Test func offByDefault() throws {
+        // 0.1.4 起 4 字小假名（っ↔つ）已独立容错；此处用汉字形近字（仁→化）验证「形近字容错」默认关闭。
         let provider = LunaPretranslationProvider(path: try makeDatabase(rows))
-        let output = try provider.translate(text: "「つつーか」", lineAlternates: [:])
+        let output = try provider.translate(text: "「・・・・・・もしかして化科さんに恋人が?」", lineAlternates: [:])
         #expect(output.hasPrefix("［预翻译未命中］"))
     }
 

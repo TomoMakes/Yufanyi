@@ -82,7 +82,7 @@ final class L10nTests: XCTestCase {
                 ]
                 // 预翻译 for Mac 已删韩语界面（2026-11-06），之后新加的文字韩语位置直接填英文
                 let addedAfterKoreanRemoved = en.0.hasPrefix("luna") || en.0.hasPrefix("hitRate")
-                    || en.0.hasPrefix("showHitRate") || en.0.hasPrefix("autoHideLiveBorder") || en.0.hasPrefix("aboutBasedOn") || en.0.hasPrefix("contact") || en.0.hasPrefix("aboutUpstream")
+                    || en.0.hasPrefix("showHitRate") || en.0.hasPrefix("autoHideLiveBorder") || en.0.hasPrefix("aboutBasedOn") || en.0.hasPrefix("contact") || en.0.hasPrefix("aboutUpstream") || en.0.hasPrefix("update") || en.0 == "checkUpdatesMenu"
                 if !allowedSameKeys.contains(en.0) && !addedAfterKoreanRemoved {
                     XCTFail("L10n.\(en.0) 영어와 한국어가 동일 (\"\(en.1)\") — 번역 누락 가능성")
                 }

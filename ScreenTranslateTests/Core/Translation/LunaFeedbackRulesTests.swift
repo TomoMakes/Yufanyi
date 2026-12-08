@@ -512,4 +512,76 @@ import Testing
         )
         #expect(!result.isEmpty)
     }
+
+    // MARK: 2026-12-08 反馈（SWEET CLOWN / Blackish House 实机）
+
+    @Test func strictDotCountSmallKanaShortEllipsisSokuonAndContextLooseDisambiguation() throws {
+        // 1) 「……っ」与「…………っ」译文不同：严格点数一致（6 点）时仍可命中，点号不一致或有同名行仍拦截
+        let p = try provider([
+            ("「……っ」", "「……呃」"),
+            ("「…………っ」", "「…………唔」"),
+            ("「！！待って……っ！！」", "「！！等等……！！」"),
+            ("（襲われる……っ！）", "（要被打了……！）"),
+            ("「キミ、何言ってんの？そんなの見付けられたら――……っ」", "「你在说什么啊？要是能找到那种办法——……唔」"),
+        ])
+        #expect(try translate(p, "「......つ」") == "「……呃」")
+        #expect(try translate(p, "「…・・・・・つ」").hasPrefix(miss))
+        #expect(try translate(p, "「！！待って・・・・・・！！」") == "「！！等等……！！」")
+        #expect(try translate(p, "（襲われる・・・・・・。！）") == "（要被打了……！）")
+        #expect(try translate(p, "「キミ、何言ってんの？そんなの見付けられたら一\n・…・・・つ」") == "「你在说什么啊？要是能找到那种办法——……唔」")
+
+        // 反例：若库里同时存在无促音的不同译文句，精确匹配的无促音句优先（不被促音句抢走），
+        // 且若无促音句本身存在多种冲突译文导致歧义时必须拦截
+        let exactPlainWins = try provider([
+            ("「！！待って……っ！！」", "「！！等等……！！」"),
+            ("「！！待って……！！」", "「！！住手……！！」"),
+        ])
+        #expect(try translate(exactPlainWins, "「！！待って・・・・・・！！」") == "「！！住手……！！」")
+
+        let sokuonConflict = try provider([
+            ("「！！待って……っ！！」", "「！！等等……！！」"),
+            ("「！！待って……！！」", "「！！住手……！！」"),
+            ("「！！待って…………！！」", "「！！快停下……！！」"),
+        ])
+        #expect(try translate(sokuonConflict, "「！！待って・・・・・・！！」").hasPrefix(miss))
+
+        // 2) 省略号长度碰撞时，无连续锚点必须拦截；连续两条锚点后可用上下文窗口（8 行内）消歧
+        var ctxRows: [(String, String)] = [
+            ("场景一甲句测试文本。", "甲1"),
+            ("场景一乙句测试文本。", "乙1"),
+            ("「…………うるさい」", "「…………吵死了」"),
+        ]
+        for i in 1...10 {
+            ctxRows.append(("隔断场景填充句第\(i)条。", "隔\(i)"))
+        }
+        ctxRows.append(("「……うるさい」", "「……烦死了」"))
+        let ctxProvider = try provider(ctxRows)
+        #expect(try translate(ctxProvider, "「…・・・・うるさい」").hasPrefix(miss))
+        #expect(try translate(ctxProvider, "场景一甲句测试文本。") == "甲1")
+        #expect(try translate(ctxProvider, "场景一乙句测试文本。") == "乙1")
+        #expect(try translate(ctxProvider, "「…・・・・うるさい」") == "「…………吵死了」")
+    }
+
+    @Test func emDashEqualsAngleBracketsSplitAndWrappedClosingQuoteMatchSafely() throws {
+        let p = try provider([
+            ("――彼女に≪スイートクラウン≫になって欲しいと願ってしまうから。", "——就会忍不住希望她变成≪甜心小丑≫。"),
+            ("――全てが彼を生み出した≪創造主≫の手のひらの上。", "——一切都在创造出他的≪创造主≫掌心里。"),
+            ("――姉弟。", "——姐弟。"),
+            ("だが、それは使えなかった。", "但是，那个不能用。"),
+            ("だって彼が求めているのは私ではない。", "因为他想要的并不是我。"),
+            ("……≪スイートクラウン≫なのだから。", "……是≪甜心小丑≫啊。"),
+            ("「誠丞が事実をねじ曲げて柘榴に吹き込んだことを怒っているんだ！俺は何も悪くないから喧嘩じゃない！！」", "「我是在气诚丞歪曲事实跟柘榴乱说！我什么都没做错，所以不是吵架！！」"),
+        ])
+        #expect(try translate(p, "一彼女にくスイートクラウン＞になって欲しいと願っ\nてしまうから。") == "——就会忍不住希望她变成≪甜心小丑≫。")
+        #expect(try translate(p, "＝全てが彼を生み出したく創造主＞の手のひらの上。") == "——一切都在创造出他的≪创造主≫掌心里。")
+        #expect(try translate(p, "一姉弟。だが、それは使えなかった。") == "——姐弟。但是，那个不能用。")
+        #expect(try translate(p, "だって彼が求めているのは私ではない。・・・・・・＜スイー\nトクラウン＞なのだから。") == "因为他想要的并不是我。……是≪甜心小丑≫啊。")
+        // 尾引号独立折行被漏 + 1 个形近字误读（柘→拓）
+        #expect(try translate(p, "「誠丞が事実をねじ曲げて拓榴に吹き込んだことを怒っ\nているんだ！俺は何も悪くないから喧嘩じゃない！！") == "「我是在气诚丞歪曲事实跟柘榴乱说！我什么都没做错，所以不是吵架！！」")
+
+        // 反例：不相邻的拼接必须拦截；未闭合的半截打字句必须拦截
+        #expect(try translate(p, "――姉弟。だって彼が求めているのは私ではない。").contains(miss))
+        #expect(try translate(p, "「誠丞が事実をねじ曲げて拓榴に吹き込んだことを").hasPrefix(miss))
+        #expect(!p.isCompleteExactHit("「誠丞が事実をねじ曲げて拓榴に吹き込んだことを怒っているんだ！俺は何も悪くないから喧嘩じゃない！！"))
+    }
 }

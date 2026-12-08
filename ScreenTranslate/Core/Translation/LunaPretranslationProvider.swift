@@ -21,6 +21,7 @@ final class LunaPretranslationProvider: TranslationProvider {
     private var ambiguousExact = Set<String>()
     private var looseExact: [String: String] = [:]
     private var ambiguousLoose = Set<String>()
+    private var looseAmbiguousRows: [String: [(id: Int64, translation: String)]] = [:]
     private var anchors: [String: [Int]] = [:]
     private var repairIndex: [String: [Int]] = [:]
     private var exactPositions: [String: [Int64]] = [:]
@@ -141,7 +142,7 @@ final class LunaPretranslationProvider: TranslationProvider {
         return leadingSymbolMatch(text) != nil || edgeQuoteMatch(text) != nil || angleBracketMatch(text) != nil
     }
 
-    private func exactMatch(_ text: String) -> String? {
+    private func exactMatch(_ text: String, allowContext: Bool = false) -> String? {
         for query in queryVariants(text) {
             if ambiguousExact.contains(query) { return nil }
             if let translation = exact[query], !translation.isEmpty { return translation }
@@ -154,7 +155,12 @@ final class LunaPretranslationProvider: TranslationProvider {
         }
         guard closings.isEmpty else { return nil }
         for query in queryVariants(text).map(Self.looseKey) {
-            if ambiguousLoose.contains(query) { continue }
+            if ambiguousLoose.contains(query) {
+                if allowContext, let candidates = looseAmbiguousRows[query], let hit = contextResolve(candidates) {
+                    return hit
+                }
+                continue
+            }
             if let translation = looseExact[query] { return translation }
         }
         return nil
@@ -409,7 +415,7 @@ final class LunaPretranslationProvider: TranslationProvider {
 
     private func lookup(_ text: String, repairingQuotes: Bool = true) -> String? {
         if queryVariants(text).contains(where: { ambiguousExact.contains($0) }) { return nil }
-        if let hit = exactMatch(text) { return hit }
+        if let hit = exactMatch(text, allowContext: true) { return hit }
         if let hit = longVowelMatch(text) { return hit }
         if let hit = emDashFoldedMatch(text) { return hit }
         if let hit = ellipsisSokuonMatch(text) { return hit }
@@ -437,7 +443,14 @@ final class LunaPretranslationProvider: TranslationProvider {
             }
             if let hit = droppedShortTailMatch(text) { return hit }
             if let hit = longSuffixMatch(text) { return hit }
-            return Self.hasUnclosedOpening(text) ? nil : fuzzyMatch(text)
+            if !Self.hasUnclosedOpening(text), let hit = fuzzyMatch(text) { return hit }
+            for query in queryVariants(text) where query.count >= 28 {
+                if let first = query.first, let close = Self.quotePairs[first],
+                   let last = query.last, "。！？!?".contains(last),
+                   Self.balanced(query + String(close)),
+                   let hit = fuzzyMatch(query + String(close)) { return hit }
+            }
+            return nil
         }
         let repaired = repairMatch(text)
         if repaired.blocked { return nil }
@@ -597,6 +610,19 @@ final class LunaPretranslationProvider: TranslationProvider {
         let loose = Self.looseKey(key)
         if ambiguousLoose.contains(loose) { return nil }
         if let translation = looseExact[loose], let ids = loosePositions[loose] { return (translation, ids) }
+        if loose.contains("一") || loose.contains("ー") || loose.contains("=") {
+            let folded = Self.emDashFoldedKey(loose)
+            if folded != loose, !ambiguousExact.contains(folded), !ambiguousLoose.contains(folded),
+               var translations = emDashFoldedIndex[folded], let ids = emDashFoldedPositions[folded] {
+                if let plain = exact[folded] { translations.insert(plain) }
+                if let plain = looseExact[folded] { translations.insert(plain) }
+                if let hit = Self.single(translations) { return (hit, ids) }
+            }
+        }
+        if !angleBracketIndex.isEmpty, key.contains(where: { "〈〉《》≪≫<>＜＞く）)".contains($0) }) {
+            let (translations, ids) = resolveAngleBracketPiece(loose)
+            if let hit = Self.single(translations), !ids.isEmpty { return (hit, ids) }
+        }
         return nil
     }
 
@@ -854,6 +880,7 @@ final class LunaPretranslationProvider: TranslationProvider {
     // to `…` before punctuation; require balanced quotes, 6+ letters, and zero competing
     // plain records with a different translation.
     private static let ellipsisSokuonPattern = try! NSRegularExpression(pattern: "…[っつ](?=[、。」』）)！？!?]|$)")
+    private static let ellipsisPeriodBeforeBangPattern = try! NSRegularExpression(pattern: "…。(?=[！？!?])")
     private var ellipsisSokuonIndex: [String: Set<String>] = [:]
 
     private static func ellipsisSokuonKey(_ loose: String) -> String {
@@ -866,8 +893,12 @@ final class LunaPretranslationProvider: TranslationProvider {
         guard Self.balanced(text) else { return nil }
         for query in queryVariants(text) {
             let loose = Self.looseKey(query)
-            guard loose.contains("…"), Self.letterCount(loose) >= 6 else { continue }
-            let folded = Self.ellipsisSokuonKey(loose)
+            guard loose.contains("…"), Self.letterCount(loose) >= 3 else { continue }
+            var folded = Self.ellipsisSokuonKey(loose)
+            if folded.contains("….") || folded.contains("…。") {
+                folded = Self.ellipsisPeriodBeforeBangPattern.stringByReplacingMatches(
+                    in: folded, range: NSRange(folded.startIndex..., in: folded), withTemplate: "…")
+            }
             guard var translations = ellipsisSokuonIndex[folded] else { continue }
             if ambiguousExact.contains(folded) || ambiguousLoose.contains(folded) { return nil }
             if let plain = exact[folded] { translations.insert(plain) }
@@ -890,15 +921,21 @@ final class LunaPretranslationProvider: TranslationProvider {
         "ゃ": "や", "ゅ": "ゆ", "ょ": "よ", "っ": "つ",
     ]
     private var smallKanaIndex: [String: Set<String>] = [:]
+    private var strictSmallKanaIndex: [String: Set<String>] = [:]
     /// 2026-11-25 (sins of KALEIDO): Vision frequently reads double em-dash `——` as a single
     /// kanji `一` or prolonged vowel `ー` (`「一下手くそ」`, `「確保ー！！」`, `一翌朝。`, `（一知りたい）`,
     /// `目の前の存在一捜査官の姿をした作品ーをじっと見据えた。`). Index records containing `―` with
     /// all dash-like single characters folded to `―`.
     private var emDashFoldedIndex: [String: Set<String>] = [:]
+    private var emDashFoldedPositions: [String: [Int64]] = [:]
+    private var emDashEllipsisSokuonIndex: [String: Set<String>] = [:]
     private var quotedBodyIndex: [String: Set<String>] = [:]
     private var quotedCompactIndex: [String: Set<String>] = [:]
     private var quotedCompactRows: [(compact: String, translation: String)] = []
     private var angleBracketIndex: [String: Set<String>] = [:]
+    private var angleBracketPositions: [String: [Int64]] = [:]
+    private var emDashAngleBracketIndex: [String: Set<String>] = [:]
+    private var emDashAngleBracketPositions: [String: [Int64]] = [:]
 
     private static func smallKanaFolded(_ key: String) -> String {
         guard key.contains(where: { smallKanaMap[$0] != nil }) else { return key }
@@ -910,22 +947,35 @@ final class LunaPretranslationProvider: TranslationProvider {
         return String(key.map { "―─—–ー-".contains($0) ? "―" : $0 })
     }
 
+    private static let emDashFoldableCharacters = CharacterSet(charactersIn: "―─—–ー一-=")
+
     private static func emDashFoldedKey(_ key: String) -> String {
-        guard key.rangeOfCharacter(from: dashCharacters) != nil else { return key }
-        return String(key.map { "―─—–ー一-".contains($0) ? "―" : $0 })
+        guard key.rangeOfCharacter(from: emDashFoldableCharacters) != nil else { return key }
+        return String(key.map { "―─—–ー一-=".contains($0) ? "―" : $0 })
     }
 
     private func emDashFoldedMatch(_ text: String) -> String? {
         guard !emDashFoldedIndex.isEmpty, Self.balanced(text) else { return nil }
         for query in queryVariants(text) {
             let loose = Self.looseKey(query)
-            guard loose.contains("一") || loose.contains("ー") else { continue }
+            guard loose.contains("一") || loose.contains("ー") || loose.contains("=") else { continue }
             let folded = Self.emDashFoldedKey(loose)
-            guard folded != loose, var translations = emDashFoldedIndex[folded] else { continue }
-            if ambiguousExact.contains(folded) || ambiguousLoose.contains(folded) { return nil }
-            if let plain = exact[folded] { translations.insert(plain) }
-            if let plain = looseExact[folded] { translations.insert(plain) }
-            if let hit = Self.single(translations) { return hit }
+            if folded != loose, var translations = emDashFoldedIndex[folded] {
+                if ambiguousExact.contains(folded) || ambiguousLoose.contains(folded) { return nil }
+                if let plain = exact[folded] { translations.insert(plain) }
+                if let plain = looseExact[folded] { translations.insert(plain) }
+                if let hit = Self.single(translations) { return hit }
+            }
+            if loose.contains("…"), Self.letterCount(loose) >= 6 {
+                let sokuonFolded = Self.ellipsisSokuonKey(folded)
+                if sokuonFolded != folded, var translations = emDashEllipsisSokuonIndex[sokuonFolded] {
+                    if ambiguousExact.contains(sokuonFolded) || ambiguousLoose.contains(sokuonFolded) { return nil }
+                    if let sokuon = ellipsisSokuonIndex[sokuonFolded] { translations.formUnion(sokuon) }
+                    if let plain = exact[sokuonFolded] { translations.insert(plain) }
+                    if let plain = looseExact[sokuonFolded] { translations.insert(plain) }
+                    if let hit = Self.single(translations) { return hit }
+                }
+            }
         }
         return nil
     }
@@ -982,7 +1032,15 @@ final class LunaPretranslationProvider: TranslationProvider {
 
     private func smallKanaMatch(_ text: String) -> String? {
         guard Self.balanced(text) else { return nil }
-        for query in queryVariants(text) where Self.letterCount(query) >= 4 {
+        for query in queryVariants(text) {
+            let strictFolded = Self.smallKanaFolded(query)
+            if Self.letterCount(query) >= 4 || strictFolded.contains("..."),
+               var translations = strictSmallKanaIndex[strictFolded],
+               !ambiguousExact.contains(strictFolded) {
+                if let plain = exact[strictFolded] { translations.insert(plain) }
+                if let hit = Self.single(translations) { return hit }
+            }
+            guard Self.letterCount(query) >= 4 else { continue }
             let folded = Self.smallKanaFolded(Self.ellipsisSokuonKey(Self.looseKey(query)))
             guard var translations = smallKanaIndex[folded] else { continue }
             if ambiguousExact.contains(folded) || ambiguousLoose.contains(folded) { return nil }
@@ -1055,19 +1113,54 @@ final class LunaPretranslationProvider: TranslationProvider {
         return nil
     }
 
+    private static func angleBracketForms(for loose: String) -> [String] {
+        let base = angleBracketKey(loose)
+        let repaired = repairedAngleBrackets(base)
+        var forms = [repaired]
+        if base.contains(">") {
+            for variant in unmatchedAngleKuVariants(repaired) where !forms.contains(variant) {
+                forms.append(variant)
+            }
+        }
+        return forms
+    }
+
+    private func resolveAngleBracketPiece(_ loose: String) -> (Set<String>, [Int64]) {
+        var translations = Set<String>()
+        var ids: [Int64] = []
+        let tryEmDash = loose.contains("一") || loose.contains("ー") || loose.contains("=")
+        for form in Self.angleBracketForms(for: loose) where Self.balanced(form) {
+            if ambiguousExact.contains(form) || ambiguousLoose.contains(form) { return ([], []) }
+            if let hit = angleBracketIndex[form], let rowIDs = angleBracketPositions[form] {
+                translations.formUnion(hit)
+                ids.append(contentsOf: rowIDs)
+                if let plain = exact[form] { translations.insert(plain) }
+                if let plain = looseExact[form] { translations.insert(plain) }
+                continue
+            }
+            if tryEmDash {
+                let folded = Self.emDashFoldedKey(form)
+                if ambiguousExact.contains(folded) || ambiguousLoose.contains(folded) { return ([], []) }
+                if let hit = emDashAngleBracketIndex[folded], let rowIDs = emDashAngleBracketPositions[folded] {
+                    translations.formUnion(hit)
+                    ids.append(contentsOf: rowIDs)
+                    if let plain = exact[folded] { translations.insert(plain) }
+                    if let plain = looseExact[folded] { translations.insert(plain) }
+                }
+            }
+        }
+        return (translations, ids)
+    }
+
     private func angleBracketMatch(_ text: String) -> String? {
         guard !angleBracketIndex.isEmpty,
               text.contains(where: { "〈〉《》≪≫<>＜＞く）)".contains($0) }) else { return nil }
         for query in queryVariants(text) {
-            let base = Self.angleBracketKey(Self.looseKey(query))
-            let repaired = Self.repairedAngleBrackets(base)
-            var forms = [repaired]
-            if base.contains(">") {
-                for variant in Self.unmatchedAngleKuVariants(repaired) where !forms.contains(variant) {
-                    forms.append(variant)
-                }
-            }
+            let loose = Self.looseKey(query)
+            let forms = Self.angleBracketForms(for: loose)
             var translations = Set<String>()
+            var emDashTranslations = Set<String>()
+            let tryEmDash = loose.contains("一") || loose.contains("ー") || loose.contains("=")
             for form in forms {
                 var candidates = [form]
                 if !Self.balanced(form) {
@@ -1078,9 +1171,18 @@ final class LunaPretranslationProvider: TranslationProvider {
                     if let hit = angleBracketIndex[candidate] { translations.formUnion(hit) }
                     if let plain = exact[candidate] { translations.insert(plain) }
                     if let plain = looseExact[candidate] { translations.insert(plain) }
+                    if tryEmDash {
+                        let folded = Self.emDashFoldedKey(candidate)
+                        if !ambiguousExact.contains(folded), !ambiguousLoose.contains(folded) {
+                            if let hit = emDashAngleBracketIndex[folded] { emDashTranslations.formUnion(hit) }
+                            if let plain = exact[folded] { emDashTranslations.insert(plain) }
+                            if let plain = looseExact[folded] { emDashTranslations.insert(plain) }
+                        }
+                    }
                 }
             }
             if let hit = Self.single(translations) { return hit }
+            if translations.isEmpty, let hit = Self.single(emDashTranslations) { return hit }
         }
         return nil
     }
@@ -1173,8 +1275,8 @@ final class LunaPretranslationProvider: TranslationProvider {
         return nil
     }
 
-    /// 2026-11-23 (sins of KALEIDO): a floating performance/status HUD (`Docked V-Sync HV MVK FPS 60 FIFO 1%`)
-    /// can overlap the bottom line of dialogue. Strip the HUD tail and accept a unique prefix match
+    /// 2026-11-23: a floating status overlay bar at the bottom of the window
+    /// can overlap the bottom line of dialogue. Strip the overlay tail and accept a unique prefix match
     /// when the remaining dialogue is substantial (>= 15 Japanese letters).
     private func statusOverlayPrefixMatch(_ text: String) -> String? {
         guard let rows else { return nil }
@@ -1313,7 +1415,7 @@ final class LunaPretranslationProvider: TranslationProvider {
     // Another record can sit exactly one look-alike away from the misread one and the
     // swap may land on it - a small chance of the wrong line, hence off by default.
     private static let lookAlikeGroups = [
-        "仁化", "鳥島", "末未", "土士", "千干", "人入", "己已巳", "日曰", "屑層", "澄登",
+        "仁化", "鳥島", "末未", "土士", "千干", "人入", "己已巳", "日曰", "屑層", "澄登", "柘拓",
         "っつ", "ゃや", "ゅゆ", "ょよ", "ぁあ", "ぃい", "ぅう", "ぇえ", "ぉお",
         "ッツ", "ャヤ", "ュユ", "ョヨ", "ァア", "ィイ", "ゥウヴ", "ェエ", "ォオ", "ヶケ",
         "ー一", "カ力", "ロ口", "エ工", "ニ二", "ハ八", "タ夕", "ト卜", "ヘへ", "ベべ", "ペぺ", "リり",
@@ -1447,6 +1549,16 @@ final class LunaPretranslationProvider: TranslationProvider {
         return distance <= 2 ? distance : nil
     }
 
+    private func contextResolve(_ candidates: [(id: Int64, translation: String)]) -> String? {
+        guard contextEnabled, reliableRun >= 2, !contextUsed, let anchor = lastExactID else { return nil }
+        let nearby = candidates.filter { $0.id > anchor && $0.id <= anchor + contextWindow }
+        let values = Set(nearby.map(\.translation))
+        guard values.count == 1, let hit = values.first else { return nil }
+        contextUsed = true
+        reliableRun = 0 // A recovery cannot seed a chain of speculative matches.
+        return hit
+    }
+
     private func repairMatch(_ text: String) -> (translation: String?, blocked: Bool) {
         guard let rows else { return (nil, false) }
         var candidates: [Int64: String] = [:]
@@ -1471,14 +1583,8 @@ final class LunaPretranslationProvider: TranslationProvider {
         if translations.count == 1 { return (translations.first, false) }
         // Context never resolves arbitrary fuzzy ties. It only narrows these exact-body,
         // known-symbol candidates after two consecutive exact anchors, once per frame.
-        if contextEnabled, reliableRun >= 2, !contextUsed, let anchor = lastExactID {
-            let nearby = candidates.filter { $0.key > anchor && $0.key <= anchor + contextWindow }
-            let values = Set(nearby.values)
-            if values.count == 1 {
-                contextUsed = true
-                reliableRun = 0 // A recovery cannot seed a chain of speculative matches.
-                return (values.first, false)
-            }
+        if let hit = contextResolve(candidates.map { ($0.key, $0.value) }) {
+            return (hit, false)
         }
         return (nil, true)
     }
@@ -1587,10 +1693,16 @@ final class LunaPretranslationProvider: TranslationProvider {
             if looseDashless != loose { looseDashlessIndex[looseDashless, default: []].insert(translation) }
             let sokuonFolded = Self.ellipsisSokuonKey(loose)
             if sokuonFolded != loose { ellipsisSokuonIndex[sokuonFolded, default: []].insert(translation) }
+            let strictSmall = Self.smallKanaFolded(key)
+            if strictSmall != key { strictSmallKanaIndex[strictSmall, default: []].insert(translation) }
             let smallFolded = Self.smallKanaFolded(sokuonFolded)
             if smallFolded != sokuonFolded { smallKanaIndex[smallFolded, default: []].insert(translation) }
             if loose.contains("―") {
-                emDashFoldedIndex[Self.emDashFoldedKey(loose), default: []].insert(translation)
+                let emFolded = Self.emDashFoldedKey(loose)
+                emDashFoldedIndex[emFolded, default: []].insert(translation)
+                emDashFoldedPositions[emFolded, default: []].append(id)
+                let emSokuon = Self.ellipsisSokuonKey(emFolded)
+                if emSokuon != emFolded { emDashEllipsisSokuonIndex[emSokuon, default: []].insert(translation) }
             }
             if loose.contains("\"") {
                 let stripped = loose.replacingOccurrences(of: "\"", with: "")
@@ -1608,7 +1720,14 @@ final class LunaPretranslationProvider: TranslationProvider {
                 }
             }
             if loose.contains(where: { "〈〉《》≪≫<>".contains($0) }) {
-                angleBracketIndex[Self.angleBracketKey(loose), default: []].insert(translation)
+                let angle = Self.angleBracketKey(loose)
+                angleBracketIndex[angle, default: []].insert(translation)
+                angleBracketPositions[angle, default: []].append(id)
+                if angle.contains("―") {
+                    let foldedAngle = Self.emDashFoldedKey(angle)
+                    emDashAngleBracketIndex[foldedAngle, default: []].insert(translation)
+                    emDashAngleBracketPositions[foldedAngle, default: []].append(id)
+                }
             }
             result.append(Entry(key: loose, strictKey: key, id: id, strictLength: key.count, translation: translation))
             if let prior = looseExact[loose], prior != translation {
@@ -1628,6 +1747,9 @@ final class LunaPretranslationProvider: TranslationProvider {
             }
         guard !result.isEmpty else {
             throw TranslationError.translationFailed(L10n.lunaNoRows)
+        }
+        for row in result where ambiguousLoose.contains(row.key) {
+            looseAmbiguousRows[row.key, default: []].append((row.id, row.translation))
         }
         // Sample a handful of anchors per row, not every 5-gram; avoids large RAM usage.
         for (index, row) in result.enumerated() {
