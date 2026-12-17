@@ -158,6 +158,9 @@ final class L10nTests: XCTestCase {
             ("showHitRateInMenuBarDesc", L10n.showHitRateInMenuBarDesc),
             ("autoHideLiveBorder", L10n.autoHideLiveBorder),
             ("autoHideLiveBorderDesc", L10n.autoHideLiveBorderDesc),
+            ("coverOriginalText", L10n.coverOriginalText),
+            ("coverOriginalTextDesc", L10n.coverOriginalTextDesc),
+            ("coverOriginalOpacity", L10n.coverOriginalOpacity),
             ("hitRateLowWarning", L10n.hitRateLowWarning),
             ("lunaLibrarySection", L10n.lunaLibrarySection),
             ("lunaUseToggle", L10n.lunaUseToggle),
@@ -194,6 +197,11 @@ final class L10nTests: XCTestCase {
             ("contactGitHubDetail", L10n.contactGitHubDetail),
             ("contactDownload", L10n.contactDownload),
             ("contactReportIssue", L10n.contactReportIssue),
+            ("contactUpdateBannerHint", L10n.contactUpdateBannerHint),
+            ("contactCheckUpdates", L10n.contactCheckUpdates),
+            ("contactCheckingUpdates", L10n.contactCheckingUpdates),
+            ("contactAlreadyLatest", L10n.contactAlreadyLatest),
+            ("contactCheckFailed", L10n.contactCheckFailed),
             ("checkUpdatesMenu", L10n.checkUpdatesMenu),
             ("updateAvailableTitle", L10n.updateAvailableTitle),
             ("updateUpToDateTitle", L10n.updateUpToDateTitle),
@@ -283,10 +291,28 @@ final class L10nTests: XCTestCase {
             ("noDisplayFound", L10n.noDisplayFound),
             ("cropFailed", L10n.cropFailed),
 
-            // Luna fallback
+            // Luna fallback & protagonist rename
             ("lunaFallbackToggle", L10n.lunaFallbackToggle),
             ("lunaFallbackDesc", L10n.lunaFallbackDesc),
             ("lunaFallbackPrefix", L10n.lunaFallbackPrefix),
+            ("lunaNameButton", L10n.lunaNameButton),
+            ("lunaNameSheetTitle", L10n.lunaNameSheetTitle),
+            ("lunaNameSheetIntro", L10n.lunaNameSheetIntro),
+            ("lunaNameQuickPlaceholder", L10n.lunaNameQuickPlaceholder),
+            ("lunaNameQuickAdd", L10n.lunaNameQuickAdd),
+            ("lunaNameQuickHint", L10n.lunaNameQuickHint),
+            ("lunaNameEmpty", L10n.lunaNameEmpty),
+            ("lunaNamePendingBadge", L10n.lunaNamePendingBadge),
+            ("lunaNameWaitingAutoLearn", L10n.lunaNameWaitingAutoLearn),
+            ("lunaNameEditSubtitle", L10n.lunaNameEditSubtitle),
+            ("lunaNameCollapse", L10n.lunaNameCollapse),
+            ("lunaNameSubtitleShowAsLabel", L10n.lunaNameSubtitleShowAsLabel),
+            ("lunaNameSubtitleShowAsPlaceholder", L10n.lunaNameSubtitleShowAsPlaceholder),
+            ("lunaNameSubtitleEditHint", L10n.lunaNameSubtitleEditHint),
+            ("lunaNameDone", L10n.lunaNameDone),
+            ("lunaNameSuggestionTitle", L10n.lunaNameSuggestionTitle),
+            ("lunaNameSuggestionConfirm", L10n.lunaNameSuggestionConfirm),
+            ("lunaNameSuggestionIgnore", L10n.lunaNameSuggestionIgnore),
         ]
     }
 
@@ -301,6 +327,10 @@ final class L10nTests: XCTestCase {
             ("liveLanguagePackMissing", L10n.liveLanguagePackMissing("Korean")),
             ("liveTranslateStopped", L10n.liveTranslateStopped("test")),
             ("featuresWithoutShortcut", L10n.featuresWithoutShortcut("Drag Translate")),
+            ("lunaNameButtonWithCount", L10n.lunaNameButtonWithCount(2)),
+            ("lunaNameTransSummary", L10n.lunaNameTransSummary(from: "雏", to: "小雪")),
+            ("lunaNameTransTargetOnly", L10n.lunaNameTransTargetOnly("小雪")),
+            ("lunaNameSuggestionBody", L10n.lunaNameSuggestionBody(original: "雛", custom: "小雪")),
         ]
     }
 }

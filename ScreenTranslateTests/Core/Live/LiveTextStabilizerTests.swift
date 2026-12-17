@@ -55,4 +55,15 @@ import Testing
         #expect(stabilizer.ingest("") == nil)
         #expect(stabilizer.ingest("") == nil)
     }
+
+    @Test("Luna mode ignores rotating cursor symbols and ellipsis dot-count jitter")
+    func lunaStabilizesAcrossCursorAndEllipsisJitter() {
+        var stabilizer = LiveTextStabilizer()
+        #expect(stabilizer.ingest("「・・・・・・・・」\n\n一個人の主観なのです』*", preservingLineBreaks: true) == nil)
+        let shown = stabilizer.ingest("「・・・・・・・・・・・・」\n\n一個人の主観なのです』※", preservingLineBreaks: true)
+        #expect(shown != nil)
+        // 后续继续旋转光标或省略号点数抖动，绝不再重复触发重翻
+        #expect(stabilizer.ingest("「…………」\n\n一個人の主観なのです』", preservingLineBreaks: true) == nil)
+        #expect(stabilizer.ingest("「・・・・・・・・・・」\n\n一個人の主観なのです』*", preservingLineBreaks: true) == nil)
+    }
 }

@@ -9,10 +9,10 @@ nonisolated struct LiveTextStabilizer {
     }
 
     private let requiredRepeats: Int
-    private var candidate: String?
+    private var candidateKey: String?
     private var repeats = 0
-    /// 마지막으로 내보낸 값 — ""은 지운 상태, nil은 아직 아무것도 내보내지 않음
-    private var lastEmitted: String?
+    /// 마지막으로 내보낸 값의 비교 키 — ""은 지운 상태, nil은 아직 아무것도 내보내지 않음
+    private var lastEmittedKey: String?
 
     init(requiredRepeats: Int = 2) {
         self.requiredRepeats = max(1, requiredRepeats)
@@ -26,25 +26,47 @@ nonisolated struct LiveTextStabilizer {
             ? recognized.components(separatedBy: "\n").map(Self.normalize).joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             : Self.normalize(recognized)
-        if text == candidate {
+        let key = preservingLineBreaks ? Self.lunaComparisonKey(text) : text
+        if key == candidateKey {
             repeats += 1
         } else {
-            candidate = text
+            candidateKey = key
             repeats = 1
         }
         guard repeats >= (acceptImmediately && !text.isEmpty ? 1 : requiredRepeats),
-              text != lastEmitted else { return nil }
-        if text.isEmpty, lastEmitted == nil {
+              key != lastEmittedKey else { return nil }
+        if text.isEmpty, lastEmittedKey == nil {
             // 처음부터 빈 화면이면 지울 것이 없다
-            lastEmitted = ""
+            lastEmittedKey = ""
             return nil
         }
-        lastEmitted = text
+        lastEmittedKey = key
         return text.isEmpty ? .clear : .show(text)
     }
 
     /// 앞뒤 공백을 없애고 연속 공백·줄바꿈을 한 칸으로 합친다 (두 줄 자막을 한 문장으로)
     static func normalize(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static let ellipsisRunPattern = try! NSRegularExpression(pattern: "[.・•⋯…‥]{2,}")
+
+    /// Luna 预翻译模式下的稳定性比较键：把行尾翻页光标和 Vision 忽多忽少的省略号点数折算一致，
+    /// 避免静止画面因「・・・・・・・・」与「・・・・・・・・・・・・」或「』」与「』*」交替抖动而卡死或反复重翻。
+    static func lunaComparisonKey(_ text: String) -> String {
+        let cleaned = text.components(separatedBy: "\n")
+            .map { OCRResult.strippingTrailingCursor(Self.normalize($0)) }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return "" }
+        return ellipsisRunPattern.stringByReplacingMatches(
+            in: cleaned,
+            range: NSRange(cleaned.startIndex..., in: cleaned),
+            withTemplate: "…"
+        )
+    }
+
+    static func isEquivalentForLuna(_ lhs: String, _ rhs: String) -> Bool {
+        lunaComparisonKey(lhs) == lunaComparisonKey(rhs)
     }
 }

@@ -493,6 +493,25 @@ import Testing
         h.session.stop(.user)
     }
 
+    @Test("slowly typing dialogue keeps being followed past maxScreenRereads until the full line finishes and hits")
+    func slowlyTypingLineFollowsToCompletion() async throws {
+        let full = "『いいでしょう。あなたがそんなに言うなら、一つずつ説明していきましょう』"
+        let chars = Array(full)
+        // 模拟 18 次逐步打出（超过 maxScreenRereads = 12），最后稳定在完整句
+        let steps = (1...18).map { step -> String in
+            let len = min(chars.count, max(2, step * 2))
+            return String(chars[0..<len])
+        } + [full, full]
+        let h = Harness(ocr: steps, translator: try luna([(full, "『好啊。既然你这么说，那就一条一条说明给你听吧』")]))
+        h.session.start()
+        let frame = TestImages.block(at: 0)
+        for _ in 0..<(steps.count + 4) { await h.feed(frame) }
+        await h.settle { h.session.display == .subtitle("『好啊。既然你这么说，那就一条一条说明给你听吧』") }
+        #expect(h.session.display == .subtitle("『好啊。既然你这么说，那就一条一条说明给你听吧』"))
+        h.session.stop(.user)
+        #expect(h.misses.misses.isEmpty)
+    }
+
     @Test("a new line confirmed by its second frame does not cancel the previous line's miss")
     func aNewLineKeepsThePreviousMissCounted() async throws {
         let h = Harness(ocr: ["「知らない台詞です」", "「知らない台詞です」", "「はい」", "「はい」"],
@@ -550,6 +569,137 @@ import Testing
         #expect(h.session.display == .subtitle("\(LunaHitStats.missMarker)\n「ツグミ、さぁ帰ろう」"))
         #expect(fallback.requests.isEmpty)
         h.session.stop(.user)
+    }
+
+    @Test("half-typed incomplete quote defers fallback so finishing the line hits cleanly without flashing machine translation")
+    func incompleteTypingDefersFallbackUntilFinished() async throws {
+        let fallback = RecordingTranslationProvider()
+        fallback.outcomes = [.success("半截机翻不应闪出")]
+        let line1 = "そして探偵が口を開いた。"
+        let halfLine2 = "『とは言え、これは主観です。そう説明したが為にあなた"
+        let fullLine2 = "『とは言え、これは主観です。そう説明したが為にあなたがたがそれを真実だと誤認してしまった――これは個人の主観でしかない』"
+        let h = Harness(
+            ocr: [
+                line1, line1,
+                "\(line1)\n\n\(halfLine2)", "\(line1)\n\n\(halfLine2)",
+                "\(line1)\n\n\(fullLine2)", "\(line1)\n\n\(fullLine2)",
+            ],
+            translator: try luna([
+                (line1, "然后，侦探开口了。"),
+                (fullLine2, "『话虽如此，这只是主观看法。因为我做了看似合理的说明，才导致各位误以为那就是真相——这不过是一个人的主观而已』"),
+            ]),
+            fallbackTranslator: fallback,
+            fallbackEnabled: true
+        )
+        h.session.start()
+        await h.feed(TestImages.block(at: 0))
+        await h.feed(TestImages.block(at: 0))
+        await h.settle { h.session.display == .subtitle("然后，侦探开口了。") }
+
+        // 第二段只打了一半时连来两帧：先暂缓，不抢着弹机翻兜底
+        await h.feed(TestImages.block(at: 20))
+        await h.feed(TestImages.block(at: 20))
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(fallback.requests.isEmpty)
+        #expect(h.session.display == .subtitle("然后，侦探开口了。"))
+
+        // 紧接着整句打完：直接切到干净的预翻译，全程 0 次机翻、0 次漏翻
+        await h.feed(TestImages.block(at: 40))
+        await h.feed(TestImages.block(at: 40))
+        let expected = "然后，侦探开口了。\n\n『话虽如此，这只是主观看法。因为我做了看似合理的说明，才导致各位误以为那就是真相——这不过是一个人的主观而已』"
+        await h.settle { h.session.display == .subtitle(expected) }
+        #expect(h.session.display == .subtitle(expected))
+        #expect(fallback.requests.isEmpty)
+        #expect(h.session.hitStats.misses == 0)
+        h.session.stop(.user)
+        #expect(h.misses.misses.isEmpty)
+    }
+
+    @Test("a genuinely stalled unpunctuated miss still runs fallback after static rereads confirm typing stopped")
+    func stalledIncompleteMissEventuallyFallsBack() async throws {
+        let fallback = RecordingTranslationProvider()
+        fallback.outcomes = [.success("确实停住后的机翻兜底")]
+        let stalled = "『これは辞書に載っていない未完の行"
+        let h = Harness(
+            ocr: [stalled],
+            translator: try luna([("「はい」", "是的")]),
+            fallbackTranslator: fallback,
+            fallbackEnabled: true
+        )
+        h.session.start()
+        let frame = TestImages.block(at: 0)
+        // 连续静止重认超过 incompleteMissDeferRereads 后确认不再打字，自动走机翻兜底
+        for _ in 0..<5 {
+            await h.feed(frame)
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await h.settle { h.session.display == .subtitle("\(L10n.lunaFallbackPrefix)\n确实停住后的机翻兜底") }
+        #expect(h.session.display == .subtitle("\(L10n.lunaFallbackPrefix)\n确实停住后的机翻兜底"))
+        #expect(fallback.requests.count == 1)
+        h.session.stop(.user)
+    }
+
+    @Test("deferred incomplete miss never deadlocks when an animated cursor changes the frame fingerprint every tick")
+    func deferredIncompleteDoesNotDeadlockUnderAnimatedCursorFrames() async throws {
+        let fallback = RecordingTranslationProvider()
+        fallback.outcomes = [.success("动效画面下仍正常放行兜底")]
+        let stalled = "『これは辞書に載っていない未完の行"
+        let h = Harness(
+            ocr: [stalled],
+            translator: try luna([("「はい」", "是的")]),
+            fallbackTranslator: fallback,
+            fallbackEnabled: true
+        )
+        h.session.start()
+        // 每一帧都换不同像素图（模拟句尾旋转小星星每次刷新都让 FrameFingerprint 判定画面变了）
+        for offset in [0, 10, 20, 30, 40, 50] {
+            await h.feed(TestImages.block(at: offset))
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await h.settle { h.session.display == .subtitle("\(L10n.lunaFallbackPrefix)\n动效画面下仍正常放行兜底") }
+        #expect(h.session.display == .subtitle("\(L10n.lunaFallbackPrefix)\n动效画面下仍正常放行兜底"))
+        #expect(fallback.requests.count == 1)
+        h.session.stop(.user)
+    }
+
+    @Test("rotating trailing cursor symbol does not stall display on waiting-for-text")
+    func rotatingCursorStabilizesAndTranslatesImmediately() async throws {
+        let line1 = "そして、探偵が口を開いた。"
+        let line2 = "『一個人の主観なのです』"
+        let h = Harness(
+            ocr: [
+                "\(line1)\n\n\(line2)*",
+                "\(line1)\n\n\(line2)※",
+                "\(line1)\n\n\(line2)",
+                "\(line1)\n\n\(line2)*",
+            ],
+            translator: try luna([
+                (line1, "然后，侦探开口了。"),
+                (line2, "『这不过是一个人的主观而已』"),
+            ])
+        )
+        h.session.start()
+        await h.feed(TestImages.block(at: 0))
+        await h.feed(TestImages.block(at: 20))
+        let expected = "然后，侦探开口了。\n\n『这不过是一个人的主观而已』"
+        await h.settle { h.session.display == .subtitle(expected) }
+        #expect(h.session.display == .subtitle(expected))
+        #expect(h.session.translationCount == 1)
+        // 光标继续旋转时绝不重复翻译
+        await h.feed(TestImages.block(at: 40))
+        await h.feed(TestImages.block(at: 60))
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(h.session.translationCount == 1)
+        h.session.stop(.user)
+    }
+
+    @Test("earlier unclosed-quote paragraph miss does not defer when subsequent paragraphs already exist below it")
+    func earlierOpenQuoteMissDoesNotBlockScreen() {
+        let multiPara = "\(LunaHitStats.missMarker)\n「環さんには、そう思えるかもしれません。\n\n把视角切换到隼那边或许能看到不一样的东西。"
+        #expect(!LiveTranslationSession.looksIncompleteTyping(multiPara))
+
+        let trailingHalf = "然后，侦探开口了。\n\n\(LunaHitStats.missMarker)\n『とはいえ、これは主観です。そう説明したが為にあなた"
+        #expect(LiveTranslationSession.looksIncompleteTyping(trailingHalf))
     }
 
     @Test("on AUTO a one-frame line with garbled leading dots/dash translates immediately without waiting for a repeat")

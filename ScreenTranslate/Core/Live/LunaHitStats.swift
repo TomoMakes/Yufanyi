@@ -3,7 +3,7 @@ import Foundation
 /// 本次实时翻译的预翻译命中统计（只在内存里，不上传、不写文件）。
 /// 每出一句字幕记一次；同一句原文连续出现只算一次。
 struct LunaHitStats: Equatable {
-    static let missMarker = "［预翻译未命中］"
+    nonisolated static let missMarker = "［预翻译未命中］"
     /// 至少这么多句之后才判断命中率高低，避免开头几句就误报
     static let warningMinimumCount = 10
     /// 命中（含部分命中）低于这个比例时，提示库可能不对

@@ -13,6 +13,37 @@ final class LunaLibraryStore {
         var name: String
         /// 副本在 `directory` 里的文件名
         let fileName: String
+        /// 该游戏库的主角改名对照表（按库单独保存）
+        var nameOverrides: [LunaPretranslationProvider.NameOverride]
+        /// 已忽略的自动改名提示（格式同 `LunaPretranslationProvider.suggestionKey`）
+        var ignoredNameSuggestions: [String]
+
+        init(
+            id: String,
+            name: String,
+            fileName: String,
+            nameOverrides: [LunaPretranslationProvider.NameOverride] = [],
+            ignoredNameSuggestions: [String] = []
+        ) {
+            self.id = id
+            self.name = name
+            self.fileName = fileName
+            self.nameOverrides = nameOverrides
+            self.ignoredNameSuggestions = ignoredNameSuggestions
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, name, fileName, nameOverrides, ignoredNameSuggestions
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            name = try container.decode(String.self, forKey: .name)
+            fileName = try container.decode(String.self, forKey: .fileName)
+            nameOverrides = try container.decodeIfPresent([LunaPretranslationProvider.NameOverride].self, forKey: .nameOverrides) ?? []
+            ignoredNameSuggestions = try container.decodeIfPresent([String].self, forKey: .ignoredNameSuggestions) ?? []
+        }
     }
 
     enum ImportResult: Equatable {
@@ -112,6 +143,50 @@ final class LunaLibraryStore {
         libraries.removeAll { $0.id == library.id }
         if activeID == library.id { activeID = libraries.first?.id }
         save()
+    }
+
+    func library(withID id: String) -> Library? {
+        libraries.first { $0.id == id }
+    }
+
+    /// 整表更新某个预翻译库的主角改名设置
+    func updateNameOverrides(for libraryID: String, overrides: [LunaPretranslationProvider.NameOverride]) {
+        guard let index = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
+        libraries[index].nameOverrides = overrides
+        save()
+    }
+
+    /// 新增或更新单条主角改名规则（自动识别确认 / 单格首次自动学习锁定）
+    func upsertNameOverride(for libraryID: String, _ override: LunaPretranslationProvider.NameOverride) {
+        guard let index = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
+        var list = libraries[index].nameOverrides
+        if let existing = list.firstIndex(where: { $0.id == override.id }) {
+            list[existing] = override
+        } else if let sameCustom = list.firstIndex(where: {
+            $0.customName.trimmingCharacters(in: .whitespacesAndNewlines) == override.customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                && ($0.originalName.isEmpty || $0.originalName == override.originalName)
+        }) {
+            list[sameCustom] = override
+        } else {
+            list.append(override)
+        }
+        libraries[index].nameOverrides = list
+        // 用户既然启用了这条，从忽略列表里移除
+        if !override.originalName.isEmpty {
+            let key = LunaPretranslationProvider.suggestionKey(original: override.originalName, custom: override.customName)
+            libraries[index].ignoredNameSuggestions.removeAll { $0 == key }
+        }
+        save()
+    }
+
+    /// 记录用户点过「忽略」的自动改名提示，该库后续不再重复打扰
+    func ignoreNameSuggestion(for libraryID: String, original: String, custom: String) {
+        guard let index = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
+        let key = LunaPretranslationProvider.suggestionKey(original: original, custom: custom)
+        if !libraries[index].ignoredNameSuggestions.contains(key) {
+            libraries[index].ignoredNameSuggestions.append(key)
+            save()
+        }
     }
 
     /// 0.1.0 升级上来：把原来选的那个文件导入一次。成功后删掉旧路径，失败就留着下次再试。

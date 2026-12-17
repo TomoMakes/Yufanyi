@@ -598,6 +598,8 @@ final class AppOrchestrator {
     @ObservationIgnored private var liveSession: LiveTranslationSession?
     @ObservationIgnored private var liveRegionWindow: LiveRegionWindow?
     @ObservationIgnored private var liveSubtitleBar: LiveSubtitleBar?
+    @ObservationIgnored private var nameSuggestionPanel: NameSuggestionPanel?
+    @ObservationIgnored private var pendingNameSuggestions: [(suggestion: LunaPretranslationProvider.NameSuggestion, libraryID: String, screen: NSScreen)] = []
     @ObservationIgnored private var liveStartedAt: Date?
     @ObservationIgnored private var liveObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     @ObservationIgnored private let liveCapturer = RegionScreenCapturer()
@@ -695,6 +697,26 @@ final class AppOrchestrator {
         beginLiveTranslation(region: savedRegion, screen: savedScreen)
     }
 
+    /// 设置页修改主角改名后，若正在跑这个库，直接热生效、不用重启选区。
+    func syncNameOverridesToLiveSession(for libraryID: String) {
+        guard AppSettings.shared.useLunaPretranslation,
+              let session = liveSession,
+              LunaLibraryStore.shared.activeID == libraryID,
+              let library = LunaLibraryStore.shared.library(withID: libraryID) else { return }
+        session.applyNameOverrides(library.nameOverrides)
+    }
+
+    /// 设置页切换字幕简繁或译文语言后，立刻刷新当前字幕条。
+    func refreshLiveSubtitleScript() {
+        liveSession?.refreshSubtitleScript()
+    }
+
+    /// 设置页调整字幕字号后，立刻重算并刷新当前字幕条大小。
+    func refreshLiveSubtitleAppearance() {
+        guard let session = liveSession else { return }
+        refreshLiveSubtitleBar(session.display)
+    }
+
     /// 베타 설정에 맞춰 단축키를 켜고 끈다 — Carbon 핫키는 콜백이 무시해도 그 키 조합을 다른 앱에서 가로채므로
     /// 베타를 끄면 등록 자체를 풀어야 한다 (드래그 번역 updateDragTranslateMode와 같은 방식)
     func updateLiveTranslateShortcut() {
@@ -733,7 +755,9 @@ final class AppOrchestrator {
                 translator: AppSettings.shared.useLunaPretranslation
                     ? LunaPretranslationProvider(
                         path: LunaLibraryStore.shared.activePath ?? "",
-                        lookAlikeEnabled: UserDefaults.standard.bool(forKey: AppSettings.lunaLookAlikeKey)
+                        lookAlikeEnabled: UserDefaults.standard.bool(forKey: AppSettings.lunaLookAlikeKey),
+                        nameOverrides: library?.nameOverrides ?? [],
+                        ignoredNameSuggestions: Set(library?.ignoredNameSuggestions ?? [])
                     )
                     : liveTranslator,
                 isTranslatorBusy: { !AppSettings.shared.useLunaPretranslation && TranslationBridge.shared.isTranslating },
@@ -748,7 +772,8 @@ final class AppOrchestrator {
                 isFallbackBusy: { TranslationBridge.shared.isTranslating },
                 checkFallbackReadiness: { source, target in
                     await LiveTranslatePreflight.readiness(from: source, to: target)
-                }
+                },
+                useTraditionalLunaSubtitle: { AppSettings.shared.shouldConvertLunaSubtitleToTraditional }
             ),
             region: { [weak regionWindow] in
                 regionWindow.map { LiveRegion(rect: $0.region, displayID: displayID, scale: scale) }
@@ -762,6 +787,14 @@ final class AppOrchestrator {
             if useLuna, let library { self?.feedbackStats = (library.id, stats) }
         }
         session.onStop = { [weak self] reason in self?.liveSessionDidStop(reason) }
+        if useLuna, let libraryID = library?.id {
+            session.onAutoLearnedOverride = { learned in
+                LunaLibraryStore.shared.upsertNameOverride(for: libraryID, learned)
+            }
+            session.onNameSuggestion = { [weak self] suggestion in
+                self?.presentNameSuggestion(suggestion, for: libraryID, on: screen)
+            }
+        }
         regionWindow.onStop = { [weak self] in self?.stopLiveTranslation(.user) }
         regionWindow.onShowFullText = { [weak bar] in bar?.showFullText() }
         regionWindow.onRegionChange = { [weak self] in
@@ -814,17 +847,87 @@ final class AppOrchestrator {
     private func refreshLiveSubtitleBar(_ display: LiveTranslationSession.Display) {
         guard let regionWindow = liveRegionWindow, let bar = liveSubtitleBar else { return }
         bar.update(display: display, regionFrame: regionWindow.regionFrame,
-                   visibleFrame: regionWindow.screen.visibleFrame)
+                   visibleFrame: regionWindow.screen.visibleFrame,
+                   lineLayouts: liveSession?.currentLineLayouts ?? [],
+                   paragraphTexts: liveSession?.currentParagraphCoverTexts)
+    }
+
+    private func presentNameSuggestion(
+        _ suggestion: LunaPretranslationProvider.NameSuggestion,
+        for libraryID: String,
+        on screen: NSScreen
+    ) {
+        guard isLiveTranslating, LunaLibraryStore.shared.activeID == libraryID else { return }
+        if let active = nameSuggestionPanel {
+            let duplicateActive = active.suggestion.originalName == suggestion.originalName
+                && active.suggestion.customName == suggestion.customName
+            let duplicateQueued = pendingNameSuggestions.contains {
+                $0.libraryID == libraryID
+                    && $0.suggestion.originalName == suggestion.originalName
+                    && $0.suggestion.customName == suggestion.customName
+            }
+            if !duplicateActive, !duplicateQueued {
+                pendingNameSuggestions.append((suggestion, libraryID, screen))
+            }
+            return
+        }
+        let panel = NameSuggestionPanel(
+            suggestion: suggestion,
+            onConfirm: { [weak self] in
+                let override = LunaPretranslationProvider.NameOverride(
+                    customName: suggestion.customName,
+                    originalName: suggestion.originalName,
+                    originalTranslationName: suggestion.originalTranslationName,
+                    customTranslationName: suggestion.customTranslationName
+                )
+                LunaLibraryStore.shared.upsertNameOverride(for: libraryID, override)
+                self?.syncNameOverridesToLiveSession(for: libraryID)
+            },
+            onIgnore: { [weak self] in
+                LunaLibraryStore.shared.ignoreNameSuggestion(
+                    for: libraryID,
+                    original: suggestion.originalName,
+                    custom: suggestion.customName
+                )
+                self?.liveSession?.ignoreNameSuggestion(
+                    original: suggestion.originalName,
+                    custom: suggestion.customName
+                )
+            }
+        )
+        panel.onDidClose = { [weak self] in
+            guard let self else { return }
+            if self.nameSuggestionPanel === panel {
+                self.nameSuggestionPanel = nil
+                self.presentNextQueuedNameSuggestion()
+            }
+        }
+        nameSuggestionPanel = panel
+        panel.present(on: screen)
+    }
+
+    private func presentNextQueuedNameSuggestion() {
+        guard isLiveTranslating, nameSuggestionPanel == nil else { return }
+        while !pendingNameSuggestions.isEmpty {
+            let next = pendingNameSuggestions.removeFirst()
+            if LunaLibraryStore.shared.activeID == next.libraryID {
+                presentNameSuggestion(next.suggestion, for: next.libraryID, on: next.screen)
+                return
+            }
+        }
     }
 
     private func liveSessionDidStop(_ reason: LiveTranslationSession.StopReason) {
         let translations = liveSession?.translationCount ?? 0
         let duration = liveStartedAt.map { Date().timeIntervalSince($0) } ?? 0
         removeLiveObservers()
+        pendingNameSuggestions.removeAll()
         liveRegionWindow?.close()
         liveSubtitleBar?.close()
+        nameSuggestionPanel?.close()
         liveRegionWindow = nil
         liveSubtitleBar = nil
+        nameSuggestionPanel = nil
         liveSession = nil
         liveStartedAt = nil
         liveHitStats = nil

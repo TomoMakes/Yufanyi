@@ -47,6 +47,36 @@ final class UpdateChecker {
         }
     }
 
+    enum InlineCheckOutcome: Equatable {
+        case updateAvailable(ReleaseInfo)
+        case upToDate
+        case failed
+    }
+
+    /// 供「联系作者 / 获取更新」弹窗右下角轻量手动检查使用：不弹额外弹窗，直接更新状态供界面原地刷新。
+    func checkForInlineStatus() async -> InlineCheckOutcome {
+        guard !isChecking else {
+            if let cached = availableUpdate, Self.isNewer(cached.version, than: AppVersion.version) {
+                return .updateAvailable(cached)
+            }
+            return .upToDate
+        }
+        isChecking = true
+        defer { isChecking = false }
+        do {
+            if let latest = try await Self.fetchLatestRelease(),
+               Self.isNewer(latest.version, than: AppVersion.version) {
+                availableUpdate = latest
+                return .updateAvailable(latest)
+            } else {
+                availableUpdate = nil
+                return .upToDate
+            }
+        } catch {
+            return .failed
+        }
+    }
+
     func checkManually() {
         Task {
             if let cached = availableUpdate, Self.isNewer(cached.version, than: AppVersion.version) {

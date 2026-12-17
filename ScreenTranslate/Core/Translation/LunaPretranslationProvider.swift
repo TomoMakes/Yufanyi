@@ -8,6 +8,41 @@ final class LunaPretranslationProvider: TranslationProvider {
     let name = "Luna 预翻译"
     let requiresAPIKey = false
 
+    struct NameOverride: Codable, Equatable, Identifiable, Sendable {
+        var id: String
+        var customName: String
+        var originalName: String
+        var originalTranslationName: String
+        var customTranslationName: String
+
+        init(
+            id: String = UUID().uuidString,
+            customName: String,
+            originalName: String = "",
+            originalTranslationName: String = "",
+            customTranslationName: String = ""
+        ) {
+            self.id = id
+            self.customName = customName
+            self.originalName = originalName
+            self.originalTranslationName = originalTranslationName
+            self.customTranslationName = customTranslationName
+        }
+    }
+
+    struct NameSuggestion: Equatable, Sendable {
+        let originalName: String
+        let customName: String
+        let originalTranslationName: String
+        let customTranslationName: String
+        let sampleSource: String
+        let sampleTranslation: String
+    }
+
+    nonisolated static func suggestionKey(original: String, custom: String) -> String {
+        normalized(original) + "\u{2192}" + normalized(custom)
+    }
+
     private let databasePath: String
     private struct Entry {
         let key: String
@@ -30,6 +65,8 @@ final class LunaPretranslationProvider: TranslationProvider {
     private var stemIndex: [String: Set<String>] = [:]
     /// Row indices by loose-key length (short-line one-edit rule)
     private var lengthBuckets: [Int: [Int]] = [:]
+    /// Long multi-page document/newspaper entries (>= 55 letters) with precomputed compact text
+    private var longDocRows: [(index: Int, compact: String)] = []
     private let contextEnabled: Bool
     /// Settings, default off: try swapping one look-alike character (see lookAlikeMatch)
     private let lookAlikeEnabled: Bool
@@ -39,16 +76,55 @@ final class LunaPretranslationProvider: TranslationProvider {
     private var contextUsed = false
     private let contextWindow: Int64 = 8
 
+    /// Protagonist rename state (protected by `nameLock` because `isCompleteExactHit` runs on
+    /// MainActor while `translate` runs on a background Task).
+    private let nameLock = NSLock()
+    private var storedNameOverrides: [NameOverride] = []
+    private var ignoredSuggestions: Set<String> = []
+    private var emittedSuggestions: Set<String> = []
+    private var renameEvidence: [String: Set<String>] = [:]
+    var onNameSuggestion: (@Sendable (NameSuggestion) -> Void)?
+    var onAutoLearnedOverride: (@Sendable (NameOverride) -> Void)?
+
     func resetContext() {
         lastExactID = nil
         reliableRun = 0
         consecutiveMisses = 0
     }
 
-    init(path: String, contextEnabled: Bool = true, lookAlikeEnabled: Bool = false) {
+    init(
+        path: String,
+        contextEnabled: Bool = true,
+        lookAlikeEnabled: Bool = false,
+        nameOverrides: [NameOverride] = [],
+        ignoredNameSuggestions: Set<String> = []
+    ) {
         databasePath = path
         self.contextEnabled = contextEnabled
         self.lookAlikeEnabled = lookAlikeEnabled
+        self.storedNameOverrides = nameOverrides
+        self.ignoredSuggestions = ignoredNameSuggestions
+    }
+
+    func updateNameOverrides(_ overrides: [NameOverride]) {
+        nameLock.lock()
+        storedNameOverrides = overrides
+        nameLock.unlock()
+    }
+
+    func ignoreNameSuggestion(original: String, custom: String) {
+        let key = Self.suggestionKey(original: original, custom: custom)
+        nameLock.lock()
+        ignoredSuggestions.insert(key)
+        emittedSuggestions.insert(key)
+        nameLock.unlock()
+    }
+
+    private func snapshotNameOverrides() -> [NameOverride] {
+        nameLock.lock()
+        let copy = storedNameOverrides
+        nameLock.unlock()
+        return copy
     }
 
     func translate(text: String, from source: Locale.Language?, to target: Locale.Language) async throws -> String {
@@ -64,26 +140,55 @@ final class LunaPretranslationProvider: TranslationProvider {
     /// Returns "" when nothing matched and the text holds no Japanese at all (2026-11-14):
     /// a symbol-only line read as letters (「！？」 → TLI), a status HUD overlay, a desktop.
     /// There is nothing to translate, so it is neither shown nor counted as a miss.
+    struct DetailedTranslation: Equatable, Sendable {
+        var output: String
+        /// 与 OCR 输入段落（按空行 `\n\n` 切分）一一对应的各段译文；整屏直接命中单条整页记录时为 nil。
+        var paragraphOutputs: [String]?
+    }
+
     func translate(text: String, lineAlternates: [String: [String]], isRescue: Bool = false) throws -> String {
+        try translateDetailed(text: text, lineAlternates: lineAlternates, isRescue: isRescue).output
+    }
+
+    func translateDetailed(text: String, lineAlternates: [String: [String]], isRescue: Bool = false) throws -> DetailedTranslation {
         if rows == nil { try loadDatabase() }
         self.lineAlternates = lineAlternates
         defer { self.lineAlternates = [:] }
         contextUsed = false
         // A complete database record wins even when OCR wrapped it or inserted a large gap.
-        if let translation = exact[Self.normalized(text)] { return renderMatch(text, translation) }
+        if let translation = exact[Self.normalized(text)] {
+            return DetailedTranslation(output: renderMatch(text, translation), paragraphOutputs: nil)
+        }
         let paragraphs = text.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .replacingOccurrences(of: "\\n[ \\t]*\\n(?:[ \\t]*\\n)*", with: "\u{2029}", options: .regularExpression)
             .components(separatedBy: "\u{2029}")
-        let output = paragraphs.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .flatMap { paragraph -> [String] in
-                translateParagraph(paragraph).filter { !Self.isForeignMiss($0) }
-            }.joined(separator: "\n\n")
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let paragraphCompacts: [String] = paragraphs.count > 1
+            ? paragraphs.map { Self.suffixCompactKey(Self.looseKey(Self.normalized($0))) }
+            : []
+        var perParagraph: [String] = []
+        perParagraph.reserveCapacity(paragraphs.count)
+        for (index, paragraph) in paragraphs.enumerated() {
+            let siblings: [String] = paragraphs.count > 1
+                ? paragraphCompacts.enumerated().compactMap { offset, compact in
+                    offset != index && Self.letterCount(compact) >= 6 ? compact : nil
+                }
+                : []
+            let segments = translateParagraph(paragraph, siblingParagraphCompacts: siblings)
+                .filter { !Self.isForeignMiss($0) }
+            perParagraph.append(segments.joined(separator: "\n\n"))
+        }
+        let output = perParagraph.filter { !$0.isEmpty }.joined(separator: "\n\n")
         if output.contains("［预翻译未命中］"), !isRescue {
             consecutiveMisses += 1
             if consecutiveMisses >= 2 { resetContext() }
+            observeUnmatchedSegments(in: output)
         }
-        return output
+        return DetailedTranslation(
+            output: output,
+            paragraphOutputs: paragraphs.count > 1 ? perParagraph : nil
+        )
     }
 
     private static let missPrefix = "［预翻译未命中］\n"
@@ -110,6 +215,12 @@ final class LunaPretranslationProvider: TranslationProvider {
     /// A half-typed turn lacks its closing mark or has an unclosed opening quote and keeps
     /// waiting. Never loads the database (the first translation does), so it cannot block a frame.
     func isCompleteExactHit(_ text: String, lineAlternates: [String: [String]] = [:]) -> Bool {
+        if isCompleteExactHitCore(text, lineAlternates: lineAlternates) { return true }
+        guard let rewritten = rewriteWithResolvedOverrides(text) else { return false }
+        return isCompleteExactHitCore(rewritten.text, lineAlternates: [:])
+    }
+
+    private func isCompleteExactHitCore(_ text: String, lineAlternates: [String: [String]]) -> Bool {
         guard rows != nil else { return false }
         let key = Self.normalized(text)
         guard let last = key.last, "」』）)。！？!?…".contains(last),
@@ -166,19 +277,43 @@ final class LunaPretranslationProvider: TranslationProvider {
         return nil
     }
 
-    private func translateParagraph(_ text: String) -> [String] {
+    private func translateParagraph(_ text: String, siblingParagraphCompacts: [String] = []) -> [String] {
         if let translation = lookup(text) { return [renderMatch(text, translation)] }
+        if let translation = lookupWithNameOverrides(text) { return [renderMatch(text, translation)] }
         if let separated = translateSeparatedPrefix(text) { return separated }
         let units = Self.dialogueUnits(text)
-        guard units.count > 1 else { return [matchOrOriginal(text)] }
+        if units.count > 1 {
+            let resolved = resolveUnits(units)
+            let anyMatched = resolved.contains { !$0.hasPrefix(Self.missPrefix) }
+            if anyMatched { return resolved }
+            if let docHit = longDocumentFallback(text, excludingSiblings: siblingParagraphCompacts) {
+                return [renderMatch(text, docHit)]
+            }
+            return resolved
+        }
 
+        let single = matchOrOriginal(text, allowLongDocument: true, excludingSiblings: siblingParagraphCompacts)
+        if single.hasPrefix(Self.missPrefix) {
+            // NVL 跨段长对白（引号跨多行未闭合）万一没插空行时，按句末行再拆一次；仅当至少有一段命中才采用
+            let openUnits = Self.openQuoteSentenceUnits(text)
+            if openUnits.count > 1 {
+                let resolved = resolveUnits(openUnits)
+                if resolved.contains(where: { !$0.hasPrefix(Self.missPrefix) }) {
+                    return resolved
+                }
+            }
+        }
+        return [single]
+    }
+
+    private func resolveUnits(_ units: [String]) -> [String] {
         // Resolve spans, not individual OCR lines. Longest exact records are preferred;
         // unmatched spans are retained and cannot cancel translations of other spans.
         var output: [String] = []
         var pending: [String] = []
         func flush() {
             guard !pending.isEmpty else { return }
-            output.append(matchOrOriginal(pending.joined(separator: "\n")))
+            output.append(matchOrOriginal(pending.joined(separator: "\n"), allowLongDocument: false))
             pending.removeAll()
         }
         var start = 0
@@ -204,6 +339,11 @@ final class LunaPretranslationProvider: TranslationProvider {
         }
         flush()
         return output
+    }
+
+    private func longDocumentFallback(_ text: String, excludingSiblings siblings: [String]) -> String? {
+        if let hit = longSuffixMatch(text, excludingSiblings: siblings) { return hit }
+        return longDocumentPageMatch(text, excludingSiblings: siblings)
     }
 
     /// A separate short first line can be a speaker or narrative, even when the
@@ -248,13 +388,18 @@ final class LunaPretranslationProvider: TranslationProvider {
         return [leading, renderMatch(body, translation)]
     }
 
-    private func matchOrOriginal(_ text: String) -> String {
+    private func matchOrOriginal(_ text: String, allowLongDocument: Bool = true,
+                                 excludingSiblings siblings: [String] = []) -> String {
         if queryVariants(text).contains(where: { ambiguousExact.contains($0) }) {
             return "［预翻译未命中］\n" + text
         }
         if let translation = lookup(text) { return renderMatch(text, translation) }
+        if let translation = lookupWithNameOverrides(text) { return renderMatch(text, translation) }
         if let (reading, translation) = alternateMatch(text) { return renderMatch(reading, translation) }
         if let translation = splitMatch(text) { return translation }
+        if allowLongDocument, let translation = longDocumentFallback(text, excludingSiblings: siblings) {
+            return renderMatch(text, translation)
+        }
         return "［预翻译未命中］\n" + text
     }
 
@@ -338,6 +483,23 @@ final class LunaPretranslationProvider: TranslationProvider {
             }
             // Keep incomplete unquoted sentences with the following wrapped line too.
             if stack.isEmpty, let last = trimmed.last, "。！？.!?」』)）".contains(last) {
+                units.append(current.joined(separator: "\n"))
+                current.removeAll()
+            }
+        }
+        if !current.isEmpty { units.append(current.joined(separator: "\n")) }
+        return units
+    }
+
+    /// 跨多段共用一对引号时，忽略外层未闭合引号，按「行尾句末标点」把视觉行切成独立句段（仅作为整段未命中时的兜底）。
+    private static func openQuoteSentenceUnits(_ text: String) -> [String] {
+        var units: [String] = []
+        var current: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            current.append(trimmed)
+            if let last = trimmed.last, "。！？.!?」』)）".contains(last) {
                 units.append(current.joined(separator: "\n"))
                 current.removeAll()
             }
@@ -442,7 +604,6 @@ final class LunaPretranslationProvider: TranslationProvider {
                 if let hit = Self.single(repaired) { return hit }
             }
             if let hit = droppedShortTailMatch(text) { return hit }
-            if let hit = longSuffixMatch(text) { return hit }
             if !Self.hasUnclosedOpening(text), let hit = fuzzyMatch(text) { return hit }
             for query in queryVariants(text) where query.count >= 28 {
                 if let first = query.first, let close = Self.quotePairs[first],
@@ -454,7 +615,10 @@ final class LunaPretranslationProvider: TranslationProvider {
         }
         let repaired = repairMatch(text)
         if repaired.blocked { return nil }
-        return repaired.translation ?? fuzzyMatch(text) ?? oneEditMatch(text) ?? droppedShortTailMatch(text) ?? longSuffixMatch(text)
+        if let hit = repaired.translation { return hit }
+        if let hit = fuzzyMatch(text) { return hit }
+        if let hit = oneEditMatch(text) { return hit }
+        return droppedShortTailMatch(text)
     }
 
     // MARK: - 2026-11-14 rules (Money Parasite / DistortedCode / 闇色の魔珠 feedback)
@@ -1324,7 +1488,7 @@ final class LunaPretranslationProvider: TranslationProvider {
             in: compact, range: NSRange(compact.startIndex..., in: compact), withTemplate: "■")
     }
 
-    private func longSuffixMatch(_ text: String) -> String? {
+    private func longSuffixMatch(_ text: String, excludingSiblings siblings: [String] = []) -> String? {
         guard let rows else { return nil }
         for query in queryVariants(text) {
             let loose = Self.looseKey(query)
@@ -1337,9 +1501,37 @@ final class LunaPretranslationProvider: TranslationProvider {
             for (index, _) in candidates.prefix(60) {
                 let rowCompact = Self.suffixCompactKey(rows[index].key)
                 if rowCompact.count > queryCompact.count, rowCompact.hasSuffix(queryCompact) {
+                    // NVL 整页汇总记录会同时包含同屏其他段落：绝不能在一段里把整页重复塞进来
+                    if siblings.contains(where: { rowCompact.contains($0) }) { continue }
                     hits.insert(rows[index].translation)
                     if hits.count > 1 { return nil }
                 }
+            }
+            if let hit = Self.single(hits) { return hit }
+        }
+        return nil
+    }
+
+    /// 2026-12-15: 长篇资料/报纸在库里几百字合成一条、游戏里分多页显示时，支持前半页与中间页。
+    /// 仅在引号配对完整、以完整句末标点结尾、有效文字 >= 20、目标库记录为长文档（>= 55 有效字且明显更长）、
+    /// 且全库只有唯一译文包含当前页时命中；且不接入 isCompleteExactHit，确保不误伤普通台词逐字蹦字。
+    /// 2026-12-17: 跳过同时包含同屏其他段落的 NVL 整页汇总记录，避免单段匹配整页导致重复爆炸与剧透。
+    private func longDocumentPageMatch(_ text: String, excludingSiblings siblings: [String] = []) -> String? {
+        guard let rows, !longDocRows.isEmpty, Self.balanced(text) else { return nil }
+        for query in queryVariants(text) {
+            guard Self.balanced(query) else { continue }
+            let loose = Self.looseKey(query)
+            guard let last = loose.last, "。！？!?」』）)■".contains(last) else { continue }
+            let queryCompact = Self.suffixCompactKey(loose)
+            guard Self.letterCount(queryCompact) >= 20 else { continue }
+
+            var hits = Set<String>()
+            for entry in longDocRows {
+                guard entry.compact.count >= queryCompact.count + 15 else { continue }
+                guard entry.compact.contains(queryCompact) else { continue }
+                if siblings.contains(where: { entry.compact.contains($0) }) { continue }
+                hits.insert(rows[entry.index].translation)
+                if hits.count > 1 { return nil }
             }
             if let hit = Self.single(hits) { return hit }
         }
@@ -1399,11 +1591,38 @@ final class LunaPretranslationProvider: TranslationProvider {
             guard query.filter({ $0 == "\"" }).count % 2 == 1,
                   Self.letterCount(query) >= 10 else { continue }
             let stripped = Self.looseKey(query).replacingOccurrences(of: "\"", with: "")
-            guard var translations = straightQuoteLessIndex[stripped] else { continue }
-            if ambiguousExact.contains(stripped) || ambiguousLoose.contains(stripped) { return nil }
-            if let plain = exact[stripped] { translations.insert(plain) }
-            if let plain = looseExact[stripped] { translations.insert(plain) }
-            if let hit = Self.single(translations) { return hit }
+            if var translations = straightQuoteLessIndex[stripped] {
+                if ambiguousExact.contains(stripped) || ambiguousLoose.contains(stripped) { return nil }
+                if let plain = exact[stripped] { translations.insert(plain) }
+                if let plain = looseExact[stripped] { translations.insert(plain) }
+                if let hit = Self.single(translations) { return hit }
+            }
+            // 长句同时出现「丢一个引号 + 片假名 ウ/ヴ 误读」（如 “ハイ＆ロウ” → ハイ＆ロヴ"）
+            if Self.letterCount(query) >= 12, stripped.contains("ヴ") || stripped.contains("ウ") {
+                let chars = Array(stripped)
+                var swappedHits = Set<String>()
+                var blocked = false
+                for idx in chars.indices {
+                    let alt: Character
+                    if chars[idx] == "ヴ" { alt = "ウ" }
+                    else if chars[idx] == "ウ" { alt = "ヴ" }
+                    else { continue }
+                    var copy = chars
+                    copy[idx] = alt
+                    let cand = String(copy)
+                    if ambiguousExact.contains(cand) || ambiguousLoose.contains(cand) {
+                        blocked = true
+                        break
+                    }
+                    if var translations = straightQuoteLessIndex[cand] {
+                        if let plain = exact[cand] { translations.insert(plain) }
+                        if let plain = looseExact[cand] { translations.insert(plain) }
+                        guard let one = Self.single(translations) else { blocked = true; break }
+                        swappedHits.insert(one)
+                    }
+                }
+                if !blocked, let hit = Self.single(swappedHits) { return hit }
+            }
         }
         return nil
     }
@@ -1471,6 +1690,9 @@ final class LunaPretranslationProvider: TranslationProvider {
                             translations.insert(hit)
                         }
                     }
+                } else if Self.letterCount(key) >= 12, let hit = edgeQuoteMatch(String(swapped)) {
+                    // 长句在形近字之外同时丢了一个开/闭弯引号（如 「…ウ…」 → …ヴ…」）
+                    translations.insert(hit)
                 }
                 if translations.count > 1 { return nil }
             }
@@ -1729,7 +1951,14 @@ final class LunaPretranslationProvider: TranslationProvider {
                     emDashAngleBracketPositions[foldedAngle, default: []].append(id)
                 }
             }
+            let rowIndex = result.count
             result.append(Entry(key: loose, strictKey: key, id: id, strictLength: key.count, translation: translation))
+            if Self.letterCount(key) >= 55 {
+                let compact = Self.suffixCompactKey(loose)
+                if Self.letterCount(compact) >= 55 {
+                    longDocRows.append((index: rowIndex, compact: compact))
+                }
+            }
             if let prior = looseExact[loose], prior != translation {
                 // 「……え？」 and 「…………え？」 translated with the same run lengths: one line.
                 if Self.foldedTranslation(prior) != Self.foldedTranslation(translation) {
@@ -1904,5 +2133,547 @@ final class LunaPretranslationProvider: TranslationProvider {
             if let value = object as? String, !value.isEmpty { return value }
         }
         return raw.isEmpty ? nil : raw
+    }
+
+    // MARK: - 主角改名自动识别与替换
+
+    /// 将当前文本中已确认的「自定义主角名」临时替换回「库里默认名」，按名字长度从长到短替换。
+    private func rewriteWithResolvedOverrides(_ text: String) -> (text: String, used: [NameOverride], shortestCustomLength: Int)? {
+        let overrides = snapshotNameOverrides().filter {
+            !Self.normalized($0.customName).isEmpty && !Self.normalized($0.originalName).isEmpty
+        }.sorted {
+            Self.normalized($0.customName).count > Self.normalized($1.customName).count
+        }
+        guard !overrides.isEmpty else { return nil }
+        var rewritten = text
+        var used: [NameOverride] = []
+        var shortest = Int.max
+        for item in overrides {
+            let custom = item.customName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let original = item.originalName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !custom.isEmpty, !original.isEmpty, custom != original else { continue }
+            if rewritten.contains(custom) {
+                rewritten = rewritten.replacingOccurrences(of: custom, with: original)
+                used.append(item)
+                shortest = min(shortest, Self.normalized(custom).count)
+            } else {
+                let normCustom = Self.normalized(custom)
+                if normCustom != custom, rewritten.contains(normCustom) {
+                    rewritten = rewritten.replacingOccurrences(of: normCustom, with: original)
+                    used.append(item)
+                    shortest = min(shortest, normCustom.count)
+                }
+            }
+        }
+        guard !used.isEmpty, rewritten != text else { return nil }
+        return (rewritten, used, shortest)
+    }
+
+    /// 仅在原样未命中时调用：先用已确认的改名对照查库；若仍未命中，再用「只填了新名字」的条目尝试自动学习原名。
+    private func lookupWithNameOverrides(_ text: String) -> String? {
+        if let rewritten = rewriteWithResolvedOverrides(text) {
+            let hit: String?
+            if rewritten.shortestCustomLength <= 1 {
+                // 单字新名只走严格/宽松精准查库，不走模糊猜词，防止误配
+                hit = strictOnlyLookup(rewritten.text)
+            } else {
+                hit = lookup(rewritten.text)
+            }
+            if let hit {
+                return applyTranslationOverrides(hit, using: rewritten.used)
+            }
+        }
+        return learnAndMatchPendingOverrides(text)
+    }
+
+    private func strictOnlyLookup(_ text: String) -> String? {
+        if queryVariants(text).contains(where: { ambiguousExact.contains($0) }) { return nil }
+        if let hit = exactMatch(text, allowContext: true) { return hit }
+        if let hit = longVowelMatch(text) { return hit }
+        if let hit = emDashFoldedMatch(text) { return hit }
+        if let hit = ellipsisSokuonMatch(text) { return hit }
+        if let hit = smallKanaMatch(text) { return hit }
+        if let hit = leadingSymbolMatch(text) { return hit }
+        if let hit = leadingDashMatch(text) { return hit }
+        if let hit = dashDroppedMatch(text) { return hit }
+        if let hit = droppedStraightQuoteMatch(text) { return hit }
+        if let hit = quotedPhraseMatch(text) { return hit }
+        if let hit = angleBracketMatch(text) { return hit }
+        return nil
+    }
+
+    /// 仅对通过改名对照命中的译文，按用户配置把默认中文名替换成自定义中文名。
+    private func applyTranslationOverrides(_ translation: String, using overrides: [NameOverride]) -> String {
+        var pairs: [(from: String, to: String)] = []
+        for item in overrides {
+            let target = item.customTranslationName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !target.isEmpty else { continue }
+            var rawOriginalTrans = item.originalTranslationName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawOriginalTrans.isEmpty {
+                let orig = item.originalName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !orig.isEmpty {
+                    rawOriginalTrans = inferTranslationName(for: orig)
+                }
+            }
+            let sources = rawOriginalTrans
+                .components(separatedBy: CharacterSet(charactersIn: ",，、;/；"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0 != target }
+            for source in sources {
+                pairs.append((source, target))
+            }
+        }
+        guard !pairs.isEmpty else { return translation }
+        pairs.sort { $0.from.count > $1.from.count }
+        var result = translation
+        for pair in pairs {
+            result = result.replacingOccurrences(of: pair.from, with: pair.to)
+        }
+        return result
+    }
+
+    /// 处理「只填了新名字、库里原名留空」的条目：遇到第一句有足够上下文的台词时，自动从全库唯一锁定原名并记住。
+    private func learnAndMatchPendingOverrides(_ text: String) -> String? {
+        guard let rows else { return nil }
+        let pending = snapshotNameOverrides().filter {
+            !Self.normalized($0.customName).isEmpty && Self.normalized($0.originalName).isEmpty
+        }.sorted {
+            Self.normalized($0.customName).count > Self.normalized($1.customName).count
+        }
+        guard !pending.isEmpty else { return nil }
+
+        for item in pending {
+            let custom = Self.normalized(item.customName)
+            guard !custom.isEmpty else { continue }
+            for variant in queryVariants(text) {
+                let looseQuery = Self.looseKey(variant)
+                guard looseQuery.contains(custom) else { continue }
+                let parts = looseQuery.components(separatedBy: custom)
+                guard parts.count >= 2 else { continue }
+                let contextLetters = parts.reduce(0) { $0 + Self.letterCount($1) }
+                guard contextLetters >= 4 else { continue }
+
+                // 用最长固定片段快速筛选候选记录
+                let longestPart = parts.max(by: { $0.count < $1.count }) ?? ""
+                guard longestPart.count >= 3 else { continue }
+                let minLen = max(1, looseQuery.count - custom.count * (parts.count - 1) + (parts.count - 1))
+                let maxLen = looseQuery.count + (12 - custom.count) * (parts.count - 1)
+
+                var learnedOriginals = Set<String>()
+                var learnedTranslations = Set<String>()
+                var sampleTranslation: String?
+
+                for row in rows {
+                    let candidateKey = row.key
+                    guard candidateKey.count >= minLen, candidateKey.count <= maxLen else { continue }
+                    guard candidateKey.contains(longestPart) else { continue }
+                    guard let extracted = Self.extractRepeatedPlaceholder(in: candidateKey, parts: parts) else { continue }
+                    guard Self.isPlausibleNameSpan(extracted, allowPlaceholderSymbols: true) else { continue }
+                    learnedOriginals.insert(extracted)
+                    learnedTranslations.insert(Self.foldedTranslation(row.translation))
+                    sampleTranslation = row.translation
+                    if learnedOriginals.count > 1 || learnedTranslations.count > 1 { break }
+                }
+
+                guard learnedOriginals.count == 1,
+                      learnedTranslations.count == 1,
+                      let originalName = learnedOriginals.first,
+                      let matchedTranslation = sampleTranslation else { continue }
+
+                var learned = item
+                learned.originalName = originalName
+                if learned.originalTranslationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    learned.originalTranslationName = inferTranslationName(for: originalName)
+                }
+                if learned.customTranslationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !learned.originalTranslationName.isEmpty,
+                   Self.isPureHanName(learned.customName) {
+                    learned.customTranslationName = learned.customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+
+                nameLock.lock()
+                if let idx = storedNameOverrides.firstIndex(where: { $0.id == learned.id }) {
+                    storedNameOverrides[idx] = learned
+                } else {
+                    storedNameOverrides.append(learned)
+                }
+                nameLock.unlock()
+
+                onAutoLearnedOverride?(learned)
+                return applyTranslationOverrides(matchedTranslation, using: [learned])
+            }
+        }
+        return nil
+    }
+
+    /// 给定由自定义名切分出的固定片段数组 `parts`，检查 `record` 是否恰好是 `parts[0] + X + parts[1] + X + ...`，并返回统一的 `X`。
+    private static func extractRepeatedPlaceholder(in record: String, parts: [String]) -> String? {
+        guard parts.count >= 2 else { return nil }
+        guard record.hasPrefix(parts[0]), record.hasSuffix(parts[parts.count - 1]) else { return nil }
+        let recordChars = Array(record)
+        let prefixCount = parts[0].count
+        let suffixCount = parts[parts.count - 1].count
+        guard prefixCount + suffixCount < recordChars.count else { return nil }
+
+        if parts.count == 2 {
+            let middle = String(recordChars[prefixCount..<(recordChars.count - suffixCount)])
+            return middle.isEmpty ? nil : middle
+        }
+
+        // 出现多次：用中间固定段逐步定位，并要求所有空位里的词完全一致
+        let innerEnd = recordChars.count - suffixCount
+        var cursor = prefixCount
+        var placeholder: String?
+        let middleParts = parts.dropFirst().dropLast()
+        for part in middleParts {
+            let partChars = Array(part)
+            guard !partChars.isEmpty else { return nil }
+            var foundAt: Int?
+            let maxStart = innerEnd - partChars.count
+            if cursor < maxStart {
+                var pos = cursor + 1
+                while pos <= maxStart {
+                    if Array(recordChars[pos..<(pos + partChars.count)]) == partChars {
+                        foundAt = pos
+                        break
+                    }
+                    pos += 1
+                }
+            }
+            guard let hit = foundAt else { return nil }
+            let span = String(recordChars[cursor..<hit])
+            if let existing = placeholder {
+                guard existing == span else { return nil }
+            } else {
+                guard !span.isEmpty else { return nil }
+                placeholder = span
+            }
+            cursor = hit + partChars.count
+        }
+        let lastSpan = String(recordChars[cursor..<innerEnd])
+        guard let existing = placeholder, existing == lastSpan else { return nil }
+        return existing
+    }
+
+    /// 零配置自动检测：当句子未命中时，查找库里「其余全一致、唯独一处 1~10 字不同」的唯一匹配并累积证据。
+    private func observeUnmatchedSegments(in output: String) {
+        guard onNameSuggestion != nil else { return }
+        let segments = output.components(separatedBy: "\n\n")
+        for segment in segments where segment.hasPrefix(Self.missPrefix) {
+            let raw = String(segment.dropFirst(Self.missPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            observeSingleUnmatchedLine(raw)
+        }
+    }
+
+    private func observeSingleUnmatchedLine(_ raw: String) {
+        guard let rows, Self.hasJapanese(raw) else { return }
+        // 优先使用带完整引号和标点的完整对白（若有说话人前缀则剥掉说话人但保留引号）
+        let normalizedRaw = Self.normalized(raw)
+        var target = normalizedRaw
+        let layout = raw.precomposedStringWithCompatibilityMapping
+        if let opening = layout.firstIndex(where: { Self.quotePairs[$0] != nil }) {
+            let prefix = String(layout[..<opening]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty, prefix.count <= 16, !prefix.contains(where: { "「」『』()（）。、！？!?".contains($0) }) {
+                let dialogue = Self.normalized(String(layout[opening...]))
+                if Self.balanced(dialogue), Self.letterCount(dialogue) >= 6 {
+                    target = dialogue
+                }
+            }
+        }
+        let completeOpenQuoteParagraph = Self.letterCount(target) >= 14
+            && target.last.map { "。！？!?".contains($0) } == true
+        guard (Self.balanced(target) || completeOpenQuoteParagraph), Self.letterCount(target) >= 6 else { return }
+        let query = Self.looseKey(target)
+        let qChars = Array(query)
+        guard qChars.count >= 6 else { return }
+
+        // 召回候选：长句走 5-gram 锚点索引，中短句走长度分桶
+        var candidateIndices = Set<Int>()
+        if qChars.count >= 14 {
+            let span = qChars.count - 5
+            let step = max(2, span / 8)
+            var pos = 0
+            while pos <= span {
+                let gram = String(qChars[pos..<(pos + 5)])
+                if let list = anchors[gram] {
+                    for idx in list { candidateIndices.insert(idx) }
+                }
+                pos += step
+            }
+            let tail = String(qChars[span..<(span + 5)])
+            if let list = anchors[tail] {
+                for idx in list { candidateIndices.insert(idx) }
+            }
+        }
+        if candidateIndices.isEmpty || qChars.count < 22 {
+            let lowLen = max(6, qChars.count - 6)
+            let highLen = qChars.count + 6
+            for len in lowLen...highLen {
+                guard let bucket = lengthBuckets[len] else { continue }
+                for idx in bucket {
+                    let rowKey = rows[idx].key
+                    let rChars = Array(rowKey)
+                    guard rChars.count >= 6 else { continue }
+                    // 快速过滤：首 3 字或尾 3 字至少有一头对齐
+                    let prefixAligned = qChars[0] == rChars[0] && qChars[1] == rChars[1] && qChars[2] == rChars[2]
+                    let suffixAligned = qChars[qChars.count - 1] == rChars[rChars.count - 1]
+                        && qChars[qChars.count - 2] == rChars[rChars.count - 2]
+                        && qChars[qChars.count - 3] == rChars[rChars.count - 3]
+                    if prefixAligned || suffixAligned {
+                        candidateIndices.insert(idx)
+                    }
+                }
+            }
+        }
+        guard !candidateIndices.isEmpty else { return }
+
+        var extractedPairs = Set<String>()
+        var bestMatch: (original: String, custom: String, row: Entry)?
+
+        for idx in candidateIndices {
+            let row = rows[idx]
+            let rChars = Array(row.key)
+            guard let diff = Self.singleSpanDifference(queryChars: qChars, recordChars: rChars) else { continue }
+            guard Self.isPlausibleNameSpan(diff.custom, allowPlaceholderSymbols: false),
+                  Self.isPlausibleNameSpan(diff.original, allowPlaceholderSymbols: true) else { continue }
+            let pairKey = Self.suggestionKey(original: diff.original, custom: diff.custom)
+            extractedPairs.insert(pairKey)
+            if extractedPairs.count > 1 { return } // 存在多种解释时放弃，绝不瞎猜
+            bestMatch = (diff.original, diff.custom, row)
+        }
+
+        guard let match = bestMatch else { return }
+        let pairKey = Self.suggestionKey(original: match.original, custom: match.custom)
+        let requiredEvidence = (match.original.count >= 2 && match.custom.count >= 2) ? 2 : 3
+
+        var shouldEmit = false
+        nameLock.lock()
+        let alreadyActive = storedNameOverrides.contains {
+            Self.normalized($0.customName) == Self.normalized(match.custom)
+                && Self.normalized($0.originalName) == Self.normalized(match.original)
+        }
+        if !alreadyActive, !ignoredSuggestions.contains(pairKey), !emittedSuggestions.contains(pairKey) {
+            renameEvidence[pairKey, default: []].insert(query)
+            if (renameEvidence[pairKey]?.count ?? 0) >= requiredEvidence {
+                emittedSuggestions.insert(pairKey)
+                shouldEmit = true
+            }
+        }
+        nameLock.unlock()
+
+        guard shouldEmit else { return }
+        let origTrans = inferTranslationName(for: match.original)
+        let customTrans = (!origTrans.isEmpty && Self.isPureHanName(match.custom)) ? match.custom : ""
+        let suggestion = NameSuggestion(
+            originalName: match.original,
+            customName: match.custom,
+            originalTranslationName: origTrans,
+            customTranslationName: customTrans,
+            sampleSource: match.row.strictKey,
+            sampleTranslation: match.row.translation
+        )
+        onNameSuggestion?(suggestion)
+    }
+
+    /// 找出两个字符数组唯一的中间差异段；要求公共前后缀覆盖足够多有效字符，排除零散误读。
+    private static func singleSpanDifference(queryChars q: [Character], recordChars r: [Character]) -> (original: String, custom: String)? {
+        guard q.count >= 6, r.count >= 6 else { return nil }
+        let limit = min(q.count, r.count)
+        var prefix = 0
+        while prefix < limit && q[prefix] == r[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < (limit - prefix) && q[q.count - 1 - suffix] == r[r.count - 1 - suffix] { suffix += 1 }
+
+        let qStart = prefix
+        let qEnd = q.count - suffix
+        let rStart = prefix
+        let rEnd = r.count - suffix
+        guard qEnd > qStart, rEnd > rStart else { return nil }
+
+        let customLen = qEnd - qStart
+        let originalLen = rEnd - rStart
+        guard customLen >= 1, customLen <= 10, originalLen >= 1, originalLen <= 12 else { return nil }
+
+        let commonText = String(q[0..<prefix]) + String(q[qEnd..<q.count])
+        let commonLetters = letterCount(commonText)
+        let totalLetters = letterCount(String(q))
+        guard commonLetters >= 5, totalLetters > 0, Double(commonLetters) / Double(totalLetters) >= 0.55 else { return nil }
+
+        let custom = String(q[qStart..<qEnd])
+        let original = String(r[rStart..<rEnd])
+        guard custom != original else { return nil }
+        return (original, custom)
+    }
+
+    private static let forbiddenNameChars = CharacterSet(charactersIn: "「」『』()（）、。，,.！？!?…―─—–-\n\r\t ")
+
+    private static func isPlausibleNameSpan(_ span: String, allowPlaceholderSymbols: Bool) -> Bool {
+        guard !span.isEmpty, span.count <= 12 else { return false }
+        if span.rangeOfCharacter(from: forbiddenNameChars) != nil { return false }
+        if allowPlaceholderSymbols {
+            return span.unicodeScalars.contains { CharacterSet.letters.contains($0) || CharacterSet.decimalDigits.contains($0) }
+        }
+        return span.unicodeScalars.allSatisfy { scalar in
+            CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar) || scalar.value == 0x30FC || scalar.value == 0x30FB
+        }
+    }
+
+    private static func isPureHanName(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 8 else { return false }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            (0x3400...0x4DBF).contains(scalar.value) || (0x4E00...0x9FFF).contains(scalar.value)
+        }
+    }
+
+    /// 统计含 `originalName` 的记录译文中高共现、且在普通记录中罕见的中文词，自动推断库内默认中文名。
+    private func inferTranslationName(for originalName: String) -> String {
+        guard let rows, !originalName.isEmpty else { return "" }
+        var withName: [String] = []
+        var withoutName: [String] = []
+        for row in rows {
+            if row.strictKey.contains(originalName) {
+                if withName.count < 80 { withName.append(row.translation) }
+            } else if withoutName.count < 200 {
+                withoutName.append(row.translation)
+            }
+            if withName.count >= 80 && withoutName.count >= 200 { break }
+        }
+        guard withName.count >= 3 else { return "" }
+
+        var docFreq: [String: Int] = [:]
+        for trans in withName {
+            let grams = Self.cjkWordGrams(in: trans, minLen: 2, maxLen: 6)
+            for gram in grams {
+                docFreq[gram, default: 0] += 1
+            }
+        }
+
+        let minHits = max(3, Int(ceil(Double(withName.count) * 0.60)))
+        let candidates = docFreq.filter { $0.value >= minHits }
+
+        var scored: [(word: String, hitRate: Double, bgRate: Double)] = []
+        for (word, hits) in candidates {
+            let bgHits = withoutName.reduce(0) { $0 + ($1.contains(word) ? 1 : 0) }
+            let bgRate = withoutName.isEmpty ? 0 : Double(bgHits) / Double(withoutName.count)
+            guard bgRate < 0.12 else { continue }
+            let hitRate = Double(hits) / Double(withName.count)
+            scored.append((word, hitRate, bgRate))
+        }
+
+        if !scored.isEmpty {
+            // 优先保留完整词：如果短词被更长且频率相近的词包含（如「爱丽」被「爱丽丝」包含），取更长的词
+            let filtered = scored.filter { candidate in
+                !scored.contains { other in
+                    other.word.count > candidate.word.count
+                        && other.word.contains(candidate.word)
+                        && other.hitRate >= candidate.hitRate * 0.85
+                }
+            }
+            let pool = filtered.isEmpty ? scored : filtered
+            if let best = pool.max(by: { a, b in
+                let scoreA = (a.hitRate - a.bgRate) * 10.0 + Double(a.word.count) * 0.15
+                let scoreB = (b.hitRate - b.bgRate) * 10.0 + Double(b.word.count) * 0.15
+                return scoreA < scoreB
+            }) {
+                return best.word
+            }
+        }
+
+        // 单字名兜底（如「雛 → 雏」）：仅在 2~6 字名未检出且存在背景对照句时启用，严控低背景率并排除高频虚词/代词
+        guard !withoutName.isEmpty else { return "" }
+        var singleFreq: [String: Int] = [:]
+        for trans in withName {
+            for ch in Self.cjkWordGrams(in: trans, minLen: 1, maxLen: 1) where !Self.commonSingleChineseStopWords.contains(ch) {
+                singleFreq[ch, default: 0] += 1
+            }
+        }
+        let singleMinHits = max(3, Int(ceil(Double(withName.count) * 0.65)))
+        var singleScored: [(word: String, score: Double)] = []
+        for (word, hits) in singleFreq where hits >= singleMinHits {
+            let bgHits = withoutName.reduce(0) { $0 + ($1.contains(word) ? 1 : 0) }
+            let bgRate = Double(bgHits) / Double(withoutName.count)
+            guard bgRate < 0.03 else { continue }
+            let hitRate = Double(hits) / Double(withName.count)
+            guard hitRate - bgRate >= 0.62 else { continue }
+            singleScored.append((word, hitRate - bgRate))
+        }
+        return singleScored.max(by: { $0.score < $1.score })?.word ?? ""
+    }
+
+    private static let commonSingleChineseStopWords: Set<String> = [
+        "的", "了", "是", "在", "有", "和", "我", "你", "他", "她", "它",
+        "这", "那", "不", "也", "就", "都", "还", "又", "很", "吗", "呢",
+        "吧", "啊", "哦", "嗯", "好", "去", "来", "上", "下", "里", "外",
+        "大", "小", "多", "少", "人", "说", "看", "想", "要", "会", "能"
+    ]
+
+    private static func cjkWordGrams(in text: String, minLen: Int, maxLen: Int) -> Set<String> {
+        let chars = Array(text)
+        guard chars.count >= minLen else { return [] }
+        var result = Set<String>()
+        var i = 0
+        while i < chars.count {
+            guard isNameTokenChar(chars[i]) else { i += 1; continue }
+            var end = i
+            while end < chars.count && isNameTokenChar(chars[end]) { end += 1 }
+            let segLen = end - i
+            if segLen >= minLen {
+                var start = i
+                while start <= end - minLen {
+                    let upper = min(maxLen, end - start)
+                    var len = minLen
+                    while len <= upper {
+                        result.insert(String(chars[start..<(start + len)]))
+                        len += 1
+                    }
+                    start += 1
+                }
+            }
+            i = end
+        }
+        return result
+    }
+
+    private static func isNameTokenChar(_ ch: Character) -> Bool {
+        ch.unicodeScalars.allSatisfy { scalar in
+            (0x3400...0x4DBF).contains(scalar.value)
+                || (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x0041...0x005A).contains(scalar.value)
+                || (0x0061...0x007A).contains(scalar.value)
+                || scalar.value == 0x00B7 || scalar.value == 0x30FB
+        }
+    }
+
+    /// 供设置页「搜库里看看」使用：只读检索包含关键词的前几条原文与译文。
+    nonisolated static func searchSamples(at path: String, query: String, limit: Int = 4) -> [(source: String, translation: String)] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, limit > 0 else { return [] }
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = handle else {
+            if let handle { sqlite3_close(handle) }
+            return []
+        }
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        let sql = "SELECT source, machineTrans FROM artificialtrans WHERE source LIKE ? OR machineTrans LIKE ? LIMIT ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let stmt = statement else {
+            if let statement { sqlite3_finalize(statement) }
+            return []
+        }
+        defer { sqlite3_finalize(stmt) }
+        let pattern = "%\(trimmed)%"
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, pattern, -1, transient)
+        sqlite3_bind_text(stmt, 2, pattern, -1, transient)
+        sqlite3_bind_int(stmt, 3, Int32(limit))
+        var samples: [(source: String, translation: String)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let srcPtr = sqlite3_column_text(stmt, 0),
+                  let transPtr = sqlite3_column_text(stmt, 1),
+                  let trans = extractTranslation(String(cString: transPtr)) else { continue }
+            samples.append((String(cString: srcPtr), trans))
+        }
+        return samples
     }
 }

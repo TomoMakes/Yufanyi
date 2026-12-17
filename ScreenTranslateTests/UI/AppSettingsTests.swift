@@ -126,6 +126,43 @@ extension SerializedDefaultsSuite {
         #expect(AppSettings.shared.autoHideLiveBorder == true)
     }
 
+    @Test("default coverOriginalText is false and shares key with @AppStorage")
+    func coverOriginalTextDefaultAndKey() {
+        let key = AppSettings.coverOriginalTextKey
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        #expect(key == "com.yufanyi.coverOriginalText")
+        UserDefaults.standard.removeObject(forKey: key)
+        #expect(AppSettings.shared.coverOriginalText == false)
+        UserDefaults.standard.set(true, forKey: key)
+        #expect(AppSettings.shared.coverOriginalText == true)
+    }
+
+    @Test("coverOriginalOpacity defaults to 0.75, clamps to 0.35...1.0, and shares key with @AppStorage")
+    func coverOriginalOpacityDefaultAndClamp() {
+        let key = AppSettings.coverOriginalOpacityKey
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        #expect(key == "com.yufanyi.coverOriginalOpacity")
+        UserDefaults.standard.removeObject(forKey: key)
+        #expect(AppSettings.shared.coverOriginalOpacity == 0.75)
+
+        AppSettings.shared.coverOriginalOpacity = 0.1
+        #expect(AppSettings.shared.coverOriginalOpacity == 0.35)
+        AppSettings.shared.coverOriginalOpacity = 1.5
+        #expect(AppSettings.shared.coverOriginalOpacity == 1.0)
+        UserDefaults.standard.set(0.6, forKey: key)
+        #expect(AppSettings.shared.coverOriginalOpacity == 0.6)
+    }
+
     // 预翻译 for Mac：实时翻译是唯一功能，始终开启（2026-11-06 定），存了 false 也不关
     @Test("live translate is always on, whatever is stored")
     func defaultLiveTranslateEnabled() {
@@ -211,6 +248,50 @@ extension SerializedDefaultsSuite {
 
         AppSettings.shared.popupFontName = "pretendard"
         #expect(UserDefaults.standard.string(forKey: key) == "pretendard")
+    }
+
+    @Test("subtitleFontSize aligns display with rendered size, caps at 26pt, and migrates legacy value")
+    func subtitleFontSizeAlignmentAndMigration() {
+        let newKey = AppSettings.subtitleFontSizeKey
+        let legacyKey = "com.screentranslate.popupFontSize"
+        let savedNew = UserDefaults.standard.object(forKey: newKey)
+        let savedLegacy = UserDefaults.standard.object(forKey: legacyKey)
+        defer {
+            if let savedNew { UserDefaults.standard.set(savedNew, forKey: newKey) }
+            else { UserDefaults.standard.removeObject(forKey: newKey) }
+            if let savedLegacy { UserDefaults.standard.set(savedLegacy, forKey: legacyKey) }
+            else { UserDefaults.standard.removeObject(forKey: legacyKey) }
+        }
+
+        // 默认 19pt（与旧版默认 13 + 6 一致）
+        UserDefaults.standard.removeObject(forKey: newKey)
+        UserDefaults.standard.removeObject(forKey: legacyKey)
+        #expect(AppSettings.shared.subtitleFontSize == 19)
+
+        // 旧版拉满 20 → 自动无缝迁移成 26pt，视觉大小不变
+        UserDefaults.standard.set(20.0, forKey: legacyKey)
+        #expect(AppSettings.shared.subtitleFontSize == 26)
+
+        // 上下限锁在 14...26pt
+        AppSettings.shared.subtitleFontSize = 32
+        #expect(AppSettings.shared.subtitleFontSize == 26)
+        AppSettings.shared.subtitleFontSize = 10
+        #expect(AppSettings.shared.subtitleFontSize == 14)
+    }
+
+    @Test("useLunaPretranslation is always true even if false is stored")
+    func useLunaPretranslationAlwaysTrue() {
+        let key = "com.screentranslate.useLunaPretranslation"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        #expect(AppSettings.shared.useLunaPretranslation == true)
+        UserDefaults.standard.set(false, forKey: key)
+        #expect(AppSettings.shared.useLunaPretranslation == true)
     }
 
     @Test("default lunaFallbackTranslate is false and shares key with AppStorage")

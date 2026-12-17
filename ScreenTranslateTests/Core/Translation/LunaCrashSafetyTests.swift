@@ -177,4 +177,53 @@ import Testing
             try await group.waitForAll()
         }
     }
+
+    // MARK: - 6. 主角改名脏数据与并发热更新
+
+    @Test func malformedNameOverridesAndConcurrentUpdatesNeverCrash() async throws {
+        let dirtyOverrides: [LunaPretranslationProvider.NameOverride] = [
+            .init(customName: "", originalName: ""),
+            .init(customName: "　", originalName: "皇"),
+            .init(customName: "……", originalName: "皇"),
+            .init(customName: "「」", originalName: "「」"),
+            .init(customName: "美咲", originalName: ""),
+            .init(customName: "a", originalName: "皇", originalTranslationName: ",,、; ", customTranslationName: ""),
+            .init(customName: "ユキ", originalName: "皇", originalTranslationName: "", customTranslationName: "小雪"),
+            .init(customName: String(repeating: "あ", count: 80), originalName: "皇"),
+            .init(customName: "か\u{3099}", originalName: "皇", originalTranslationName: "皇先生, ", customTranslationName: "花"),
+        ]
+        let p = LunaPretranslationProvider(
+            path: try LunaTestDatabase.make(baseRows),
+            lookAlikeEnabled: true,
+            nameOverrides: dirtyOverrides
+        )
+        p.onNameSuggestion = { _ in }
+        p.onAutoLearnedOverride = { _ in }
+
+        let inputs = [
+            "",
+            "　",
+            "「分かりました美咲さん。友達に連絡はしません。」",
+            "「美咲！」",
+            "「……え？」",
+            String(repeating: "美咲", count: 50),
+            "か\u{3099}さんの一言によって、私の初カジノが始まった――。",
+        ]
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for worker in 0..<6 {
+                group.addTask {
+                    for round in 0..<20 {
+                        if round % 3 == 0 {
+                            p.updateNameOverrides(dirtyOverrides.shuffled())
+                        }
+                        let text = inputs[(worker + round) % inputs.count]
+                        _ = try p.translate(text: text, lineAlternates: [:])
+                        _ = p.isCompleteExactHit(text)
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
 }

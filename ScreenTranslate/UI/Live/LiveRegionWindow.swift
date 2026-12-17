@@ -148,7 +148,8 @@ final class LiveRegionWindow {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
-        panel.level = .statusBar
+        // 比字幕面板高一层，盖住原文模式下悬停呼出的边框、拖动条与缩放手柄始终可见
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]  // 전체 화면 영상 위에도
         return panel
     }

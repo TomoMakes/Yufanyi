@@ -70,8 +70,17 @@ nonisolated enum L10n {
     // MARK: - Settings
 
     static var generalSection: String { s("General", ko: "일반", zh: "通用", tw: "通用") }
-    static var generalTab: String { s("General", ko: "일반", zh: "通用", tw: "通用") }
-    static var advancedTab: String { s("Advanced", ko: "고급", zh: "高级", tw: "進階") }
+    static var generalTab: String { s("Common", ko: "자주 쓰는 설정", zh: "常用", tw: "常用") }
+    static var advancedTab: String { s("More", ko: "더보기", zh: "更多", tw: "更多") }
+    static var subtitleAndControlsSection: String { s("Subtitles & Controls", ko: "자막 및 조작", zh: "字幕与操作", tw: "字幕與操作") }
+    static var recognitionAndFallbackSection: String { s("Matching & Fallback", ko: "인식 및 대체 번역", zh: "识别与兜底", tw: "辨識與兜底") }
+    static var missFeedbackSection: String { s("Missed Lines & Feedback", ko: "누락 기록 및 피드백", zh: "漏翻反馈", tw: "漏翻回報") }
+    static var appAndMenuBarSection: String { s("App & Menu Bar", ko: "앱 및 메뉴바", zh: "应用与菜单栏", tw: "App 與選單列") }
+    static var lunaLibraryShortHelp: String { s("Importing copies the file into the app, so you can move or delete the original.", ko: "가져올 때 앱 안으로 복사하므로 원본 파일은 자유롭게 옮길 수 있습니다.", zh: "导入会复制一份到 App 内，原文件可自由移动", tw: "匯入會複製一份到 App 內，原檔案可自由移動") }
+    static var subtitleScriptTitle: String { s("Subtitle Script", ko: "자막 문자", zh: "字幕文字", tw: "字幕文字") }
+    static var subtitleScriptShortDesc: String { s("Display only; never modifies your database file.", ko: "화면 표시만 바꾸며 데이터베이스 파일은 건드리지 않습니다.", zh: "只改显示，不改动词库文件", tw: "只改顯示，不改動詞庫檔案") }
+    static var subtitleScriptHans: String { s("Simplified Chinese", ko: "중국어(간체)", zh: "简体中文", tw: "簡體中文") }
+    static var subtitleScriptHant: String { s("Traditional Chinese", ko: "중국어(번체)", zh: "繁體中文", tw: "繁體中文") }
     static var engineSection: String { s("Translation Engine", ko: "번역 엔진", zh: "翻译引擎", tw: "翻譯引擎") }
     static var popupSection: String { s("Popup", ko: "팝업", zh: "字幕", tw: "字幕") }
     static var appSection: String { s("App", ko: "앱", zh: "应用", tw: "App") }
@@ -119,6 +128,9 @@ nonisolated enum L10n {
     static var showHitRateInMenuBarDesc: String { s("While live translating, show how many lines the pre-translation database matched.", ko: "실시간 번역 중 사전 번역 적중률을 아이콘 옆에 표시합니다.", zh: "实时翻译时，在图标旁显示预翻译库命中了多少句。", tw: "即時翻譯時，在圖示旁顯示預翻譯庫命中了多少句。") }
     static var autoHideLiveBorder: String { s("Auto-hide selection border", ko: "Auto-hide selection border", zh: "自动隐藏框选边框", tw: "自動隱藏框選邊框") }
     static var autoHideLiveBorderDesc: String { s("Hide the region border during live translation; move the cursor near the edge to show it again.", ko: "Hide the region border during live translation; move the cursor near the edge to show it again.", zh: "实时翻译时隐藏青色框选边框，鼠标靠近边缘时再显示。", tw: "即時翻譯時隱藏青色框選邊框，滑鼠靠近邊緣時再顯示。") }
+    static var coverOriginalText: String { s("Cover original text", ko: "원문 덮어 표시", zh: "译文盖住原文", tw: "譯文蓋住原文") }
+    static var coverOriginalTextDesc: String { s("Cover each line of Japanese text in place without blocking artwork or clicks.", ko: "일본어 원문을 한 줄씩 덮어 자막을 표시하며 배경과 클릭을 방해하지 않습니다.", zh: "按原日文逐行盖住显示中文，不挡立绘和背景，也不影响点击推剧情。", tw: "按原日文逐行蓋住顯示中文，不擋立繪和背景，也不影響點擊推劇情。") }
+    static var coverOriginalOpacity: String { s("Cover opacity", ko: "덮개 불투명도", zh: "遮罩不透明度", tw: "遮罩不透明度") }
     static var hitRateLowWarning: String { s("Low hit rate. You may have picked the wrong database.", ko: "적중률이 낮습니다. 데이터베이스를 잘못 골랐을 수 있습니다.", zh: "命中率低，可能选错了库", tw: "命中率低，可能選錯了庫") }
     // MARK: - 预翻译库（导入制）
 
@@ -134,9 +146,9 @@ nonisolated enum L10n {
     static func lunaLibraryLimitNote(_ n: Int) -> String { s("Up to \(n) databases for now. Remove one to import another.", ko: "Up to \(n) databases for now. Remove one to import another.", zh: "目前支持 \(n) 个库。要导入新的，先删掉一个。", tw: "目前支援 \(n) 個庫。要匯入新的，先刪掉一個。") }
     static var lunaLibraryHelp: String { s("Importing copies the file into the app, so you can move or delete the original. Removing only deletes the app's copy. Used by live translation only; unmatched lines show the original text instead of falling back to machine translation.", ko: "Importing copies the file into the app, so you can move or delete the original. Removing only deletes the app's copy. Used by live translation only; unmatched lines show the original text instead of falling back to machine translation.", zh: "导入时会复制一份到 App 里，原文件之后可以移走或删除；删除只删 App 里的这份。只作用于实时翻译，没匹配上的句子显示原文，不会偷偷改用机器翻译。", tw: "匯入時會複製一份到 App 裡，原檔案之後可以移走或刪除；刪除只刪 App 裡的這份。只作用於即時翻譯，沒匹配上的句子顯示原文，不會偷偷改用機器翻譯。") }
     static var lunaLookAlikeToggle: String { s("Tolerate look-alike characters", ko: "비슷한 글자 오인식 허용", zh: "形近字容错", tw: "形近字容錯") }
-    static var lunaLookAlikeDesc: String { s("When OCR misreads one character as a look-alike (仁/化, っ/つ, ー/一…), swap it back and look again; a line of 10+ characters with a single wrong, missing or extra character is also matched when no other line is close. Helps short lines most. There is a very small chance of showing a different line's translation. Applies the next time live translation starts.", ko: "OCR이 한 글자를 비슷한 글자로 잘못 읽었을 때(仁/化, っ/つ, ー/一…) 바꿔서 다시 찾습니다. 10자 이상인 대사에서 한 글자만 틀리거나 빠진 경우에도, 비슷한 다른 대사가 없으면 맞춥니다. 짧은 대사에 특히 도움이 됩니다. 아주 드물게 다른 대사의 번역이 나올 수 있습니다. 다음에 실시간 번역을 시작할 때부터 적용됩니다.", zh: "识别把一个字认成形近字（仁/化、っ/つ、ー/一……）时，换回来再查库；10 个字以上的句子只错、漏或多了一个字，而且库里没有别的相近句子时，也会配上。对短句帮助最大。有极小概率配到另一句的译文。下次开始实时翻译时生效。", tw: "辨識把一個字認成形近字（仁/化、っ/つ、ー/一……）時，換回來再查庫；10 個字以上的句子只錯、漏或多了一個字，而且庫裡沒有別的相近句子時，也會配上。對短句幫助最大。有極小機率配到另一句的譯文。下次開始即時翻譯時生效。") }
+    static var lunaLookAlikeDesc: String { s("Auto-corrects single look-alike OCR misreads (e.g. 仁/化, っ/つ) or one missing character in long lines. Small chance of mismatch. Applies next time live translation starts.", ko: "비슷한 글자 오인식(예: 仁/化, っ/つ)이나 긴 문장의 한 글자 누락을 자동 보정합니다. 드물게 오매칭될 수 있으며, 다음 실시간 번역부터 적용됩니다.", zh: "认错个别形近字（如 仁/化、っ/つ）或长句少认一字时自动纠偏，极小概率会配错。下次开启实时翻译生效。", tw: "辨識錯個別形近字（如 仁/化、っ/つ）或長句少認一字時自動糾偏，極小機率會配錯。下次開啟即時翻譯生效。") }
     static var lunaFallbackToggle: String { s("Fallback to Apple Translation on miss", ko: "Fallback to Apple Translation on miss", zh: "未命中时用 Apple 翻译兜底", tw: "未命中時用 Apple 翻譯兜底") }
-    static var lunaFallbackDesc: String { s("When a line isn't in the pre-translation database (e.g. protagonist name lines), show a local Apple Translation marked as fallback. Hit rate and miss recording still count it as a miss. Requires downloaded offline language packs.", ko: "When a line isn't in the pre-translation database (e.g. protagonist name lines), show a local Apple Translation marked as fallback. Hit rate and miss recording still count it as a miss. Requires downloaded offline language packs.", zh: "预翻译库里没有这句（如带主角名的台词）时，改用本地 Apple 翻译临时显示，并标注「［机翻兜底］」。命中率统计和未命中反馈仍照常记录。需已下载对应离线语言包。", tw: "預翻譯庫裡沒有這句（如帶主角名的台詞）時，改用本地 Apple 翻譯臨時顯示，並標註「［機翻兜底］」。命中率統計與未命中回饋仍照常記錄。需已下載對應離線語言包。") }
+    static var lunaFallbackDesc: String { s("When a line isn't in the database, show local Apple Translation marked as fallback. Requires offline language packs.", ko: "데이터베이스에 없는 문장은 로컬 Apple 번역으로 임시 표시하며 대체 번역 표시가 붙습니다. 오프라인 언어팩이 필요합니다.", zh: "词库里查不到这句时，用本地 Apple 翻译临时顶上并标「［机翻兜底］」。需先下载离线语言包。", tw: "詞庫裡查不到這句時，用本地 Apple 翻譯臨時頂上並標「［機翻兜底］」。需先下載離線語言包。") }
     static var lunaFallbackPrefix: String { s("[Fallback]", ko: "[Fallback]", zh: "［机翻兜底］", tw: "［機翻兜底］") }
     static var lunaLibraryRemoveTitle: String { s("Remove this database?", ko: "Remove this database?", zh: "删除这个预翻译库？", tw: "刪除這個預翻譯庫？") }
     static func lunaLibraryRemoveMessage(_ name: String) -> String { s("“\(name)” will be removed from the app. Your original file is not affected.", ko: "“\(name)” will be removed from the app. Your original file is not affected.", zh: "将从 App 里删除「\(name)」，你原来的文件不受影响。", tw: "將從 App 裡刪除「\(name)」，你原來的檔案不受影響。") }
@@ -150,14 +162,47 @@ nonisolated enum L10n {
     static func lunaOpenFailed(_ message: String) -> String { s("Couldn't open SQLite: \(message)", ko: "Couldn't open SQLite: \(message)", zh: "无法打开 SQLite：\(message)", tw: "無法開啟 SQLite：\(message)") }
     static var lunaNotStandard: String { s("Not a standard Luna pre-translation database: artificialtrans/source/machineTrans missing", ko: "Not a standard Luna pre-translation database: artificialtrans/source/machineTrans missing", zh: "这不是标准 Luna 预翻译库：缺少 artificialtrans/source/machineTrans", tw: "這不是標準 Luna 預翻譯庫：缺少 artificialtrans/source/machineTrans") }
     static var lunaNoRows: String { s("The database has no usable Japanese–Chinese entries.", ko: "The database has no usable Japanese–Chinese entries.", zh: "数据库中没有可用的日中对照记录", tw: "資料庫中沒有可用的日中對照記錄") }
+
+    // MARK: - 主角改名自动识别与设置
+    static var lunaNameButton: String { s("Protagonist Name", ko: "Protagonist Name", zh: "主角改名", tw: "主角改名") }
+    static func lunaNameButtonWithCount(_ n: Int) -> String { s("Name (\(n))", ko: "Name (\(n))", zh: "主角改名 (\(n))", tw: "主角改名 (\(n))") }
+    static var lunaNameSheetTitle: String { s("Protagonist Name", ko: "Protagonist Name", zh: "主角改名", tw: "主角改名") }
+    static var lunaNameSheetIntro: String { s("Renamed lines are detected automatically in game. You can also add your new name below to match from the first line.", ko: "게임 중 개명된 대사가 나오면 자동으로 감지됩니다. 아래에 새 이름을 미리 입력해 첫 문장부터 맞출 수도 있습니다.", zh: "玩到叫主角名字的台词时会自动提示启用；也可以先填下面，从第一句就开始认。", tw: "玩到叫主角名字的台詞時會自動提示啟用；也可以先填下面，從第一句就開始認。") }
+    static var lunaNameQuickPlaceholder: String { s("Your new name in the game (e.g. 美咲)", ko: "Your new name in the game (e.g. 美咲)", zh: "输入你在游戏里起的新名字（如 美咲）", tw: "輸入你在遊戲裡起的新名字（如 美咲）") }
+    static var lunaNameQuickAdd: String { s("Add", ko: "Add", zh: "添加", tw: "新增") }
+    static var lunaNameQuickHint: String { s("Add family and given names separately. The original name is detected automatically.", ko: "성과 이름을 모두 바꿨다면 각각 추가하세요. 원래 이름은 자동으로 인식됩니다.", zh: "姓和名都改了就分两条添加；原名会自动识别。", tw: "姓和名都改了就分兩條新增；原名會自動辨識。") }
+    static var lunaNameEmpty: String { s("No renamed names yet. They will be prompted automatically in game.", ko: "아직 등록된 이름이 없습니다. 게임을 진행하면 자동으로 안내됩니다.", zh: "还没有改名记录，进游戏后会自动提示。", tw: "還沒有改名記錄，進遊戲後會自動提示。") }
+    static var lunaNamePendingBadge: String { s("Auto-detect", ko: "자동 인식", zh: "待自动识别", tw: "待自動辨識") }
+    static var lunaNameWaitingAutoLearn: String { s("Will fill in the original name on the first matching line", ko: "첫 번째 해당 대사가 나오면 원래 이름을 자동으로 채웁니다", zh: "进游戏遇到第一句带名字的台词后自动填上", tw: "進遊戲遇到第一句帶名字的台詞後自動填上") }
+    static func lunaNameTransSummary(from: String, to: String) -> String { s("Subtitle: \(from) → \(to)", ko: "자막: \(from) → \(to)", zh: "字幕：\(from) → \(to)", tw: "字幕：\(from) → \(to)") }
+    static func lunaNameTransTargetOnly(_ to: String) -> String { s("Subtitle: \(to)", ko: "자막: \(to)", zh: "字幕显示为：\(to)", tw: "字幕顯示為：\(to)") }
+    static var lunaNameEditSubtitle: String { s("Subtitle Name", ko: "자막 이름", zh: "改字幕名", tw: "改字幕名") }
+    static var lunaNameCollapse: String { s("Hide", ko: "접기", zh: "收起", tw: "收起") }
+    static var lunaNameSubtitleShowAsLabel: String { s("Show in subtitle as", ko: "자막 표시 이름", zh: "中文字幕显示为", tw: "中文字幕顯示為") }
+    static var lunaNameSubtitleShowAsPlaceholder: String { s("Leave blank to keep original", ko: "비워두면 원래 이름 유지", zh: "不填则保持原中文名", tw: "不填則保持原中文名") }
+    static var lunaNameSubtitleEditHint: String { s("If the game only accepts kana (e.g. ユキ), set the Chinese name you want in subtitles here.", ko: "게임에서 가나(예: ユキ)만 입력될 때 자막에 표시할 이름을 지정할 수 있습니다.", zh: "游戏里只能输假名（如 ユキ）时，可以在这里改成你想看的中文字幕名。", tw: "遊戲裡只能輸假名（如 ユキ）時，可以在這裡改成你想看的中文字幕名。") }
+    static var lunaNameDone: String { s("Done", ko: "Done", zh: "完成", tw: "完成") }
+    static var lunaNameSuggestionTitle: String { s("Protagonist rename detected", ko: "Protagonist rename detected", zh: "检测到主角改名", tw: "偵測到主角改名") }
+    static func lunaNameSuggestionBody(original: String, custom: String) -> String { s("“\(original)” → “\(custom)”", ko: "“\(original)” → “\(custom)”", zh: "「\(original)」→「\(custom)」", tw: "「\(original)」→「\(custom)」") }
+    static var lunaNameSuggestionConfirm: String { s("Enable", ko: "Enable", zh: "确认启用", tw: "確認啟用") }
+    static var lunaNameSuggestionIgnore: String { s("Ignore", ko: "Ignore", zh: "忽略", tw: "忽略") }
+
+    // MARK: - 预翻译字幕简繁
+    static var lunaSubtitleScriptLabel: String { s("Subtitle script", ko: "Subtitle script", zh: "预翻译字幕文字", tw: "預翻譯字幕文字") }
+    static var lunaSubtitleScriptFollow: String { s("Follow target language", ko: "Follow target language", zh: "跟随译文语言", tw: "跟隨譯文語言") }
+    static var lunaSubtitleScriptOriginal: String { s("Keep database text as-is", ko: "Keep database text as-is", zh: "保持库内原样", tw: "保持庫內原樣") }
+    static var lunaSubtitleScriptTraditional: String { s("Convert to Traditional Chinese", ko: "Convert to Traditional Chinese", zh: "转成繁體中文", tw: "轉成繁體中文") }
+    static var lunaSubtitleScriptDesc: String { s("Converts pre-translation subtitles and markers to Traditional Chinese on the fly without modifying your database or Japanese text.", ko: "Converts pre-translation subtitles and markers to Traditional Chinese on the fly without modifying your database or Japanese text.", zh: "仅在显示时把预翻译译文和未命中提示转为繁体，不改动词库文件，也不会动未命中里的日文原文。", tw: "僅在顯示時把預翻譯譯文與未命中提示轉為繁體，不改動詞庫檔案，也不會動未命中裡的日文原文。") }
+
     // MARK: - 未命中记录与问题反馈
     static var missFolderName: String { s("Pre-translation Feedback", ko: "Pre-translation Feedback", zh: "预翻译问题反馈", tw: "預翻譯問題回報") }
     static var missRecordToggle: String { s("Save missed lines automatically", ko: "Save missed lines automatically", zh: "自动保存未命中的画面", tw: "自動儲存未命中的畫面") }
-    static var missRecordDesc: String { s("When a line finds no match, the captured region and the recognized text are saved to a folder on your Desktop, named after the database. Nothing is uploaded. Each database keeps the latest 500 images.", ko: "When a line finds no match, the captured region and the recognized text are saved to a folder on your Desktop, named after the database. Nothing is uploaded. Each database keeps the latest 500 images.", zh: "有句子没命中时，把框选区域的画面和识别出的文字存到桌面的文件夹里，按库名分开放。只存在本机，不会上传；每个库保留最近 500 张。", tw: "有句子沒命中時，把框選區域的畫面和辨識出的文字存到桌面的資料夾裡，按庫名分開放。只存在本機，不會上傳；每個庫保留最近 500 張。") }
+    static var missRecordDesc: String { s("Saves missed regions and recognized text to a Desktop folder by database. Stored locally only (up to 500 images per database).", ko: "누락된 문장의 캡처와 인식 텍스트를 바탕화면 폴더에 저장합니다. 로컬에만 보관됩니다(사전당 최근 500장).", zh: "漏翻时把框选画面和识别到的字存到桌面文件夹，仅存本机不上传（每库保留最近 500 张）。", tw: "漏翻時把框選畫面與辨識到的字存到桌面資料夾，僅存本機不上傳（每庫保留最近 500 張）。") }
     static var missRecordMenuEnable: String { s("Save Missed Lines for Feedback", ko: "Save Missed Lines for Feedback", zh: "记录未命中的画面，方便反馈", tw: "記錄未命中的畫面，方便回報") }
     static var feedbackCopy: String { s("Copy Problem Summary", ko: "Copy Problem Summary", zh: "复制问题说明", tw: "複製問題說明") }
     static var feedbackCopied: String { s("Copied", ko: "Copied", zh: "已复制，可以直接粘贴", tw: "已複製，可以直接貼上") }
     static var feedbackOpenFolder: String { s("Open Folder", ko: "Open Folder", zh: "打开文件夹", tw: "打開資料夾") }
+    static var feedbackShortHelp: String { s("Include when reporting misses", ko: "피드백 시 함께 보내주세요", zh: "反馈时一起发给作者", tw: "回報時一起發給作者") }
     static var feedbackHelp: String { s("The summary is plain text: paste it into an email or a message. Attach images from the folder if asked.", ko: "The summary is plain text: paste it into an email or a message. Attach images from the folder if asked.", zh: "问题说明是一段文字，可以直接粘贴到邮件、私信或评论里；需要图片时，把文件夹里的图一起发来。", tw: "問題說明是一段文字，可以直接貼到郵件、私訊或留言裡；需要圖片時，把資料夾裡的圖一起傳來。") }
     static var feedbackTitle: String { s("[Pre-translation for Mac: problem report]", ko: "[Pre-translation for Mac: problem report]", zh: "【预翻译 for Mac 问题反馈】", tw: "【预翻译 for Mac 問題回報】") }
     static func feedbackLibrary(_ name: String, rows: Int?) -> String {
@@ -194,7 +239,13 @@ nonisolated enum L10n {
     static var contactGitHubDetail: String { s("English site; reporting a problem needs a GitHub account", ko: "English site; reporting a problem needs a GitHub account", zh: "英文网站，国内打开可能较慢\n提交问题需要 GitHub 账号", tw: "英文網站，部分地區開啟可能較慢\n提交問題需要 GitHub 帳號") }
     static var contactDownload: String { s("Download", ko: "Download", zh: "下载", tw: "下載") }
     static var contactReportIssue: String { s("Report a Problem", ko: "Report a Problem", zh: "提交问题", tw: "回報問題") }
-    static func contactVersionHint(_ version: String) -> String { s("Current version: \(version) · Please include it when reporting a problem.", ko: "Current version: \(version) · Please include it when reporting a problem.", zh: "当前版本：\(version) · 反馈问题时请附上版本号，方便排查。", tw: "目前版本：\(version) · 回報問題時請附上版本號，方便排查。") }
+    static func contactVersionHint(_ version: String) -> String { s("Current version: \(version) · Please include it when reporting a problem.", ko: "Current version: \(version) · Please include it when reporting a problem.", zh: "当前版本：\(version) · 反馈时请附上版本号", tw: "目前版本：\(version) · 回報時請附上版本號") }
+    static func contactCurrentVersionParen(_ version: String) -> String { s("(current v\(version))", ko: "(current v\(version))", zh: "（当前 v\(version)）", tw: "（目前 v\(version)）") }
+    static var contactUpdateBannerHint: String { s("Download the latest installer via Baidu Pan or GitHub below.", ko: "Download the latest installer via Baidu Pan or GitHub below.", zh: "可直接通过下方百度网盘或 GitHub 下载新版安装包", tw: "可直接透過下方百度網盤或 GitHub 下載新版安裝包") }
+    static var contactCheckUpdates: String { s("Check for Updates", ko: "Check for Updates", zh: "检查更新", tw: "檢查更新") }
+    static var contactCheckingUpdates: String { s("Checking…", ko: "Checking…", zh: "检查中…", tw: "檢查中…") }
+    static var contactAlreadyLatest: String { s("Up to Date", ko: "Up to Date", zh: "已是最新", tw: "已是最新") }
+    static var contactCheckFailed: String { s("Check Failed", ko: "Check Failed", zh: "检查失败", tw: "檢查失敗") }
 
     // MARK: - 检查更新
     static var checkUpdatesMenu: String { s("Check for Updates…", ko: "Check for Updates…", zh: "检查更新…", tw: "檢查更新…") }

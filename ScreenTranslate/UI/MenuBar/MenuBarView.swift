@@ -5,6 +5,8 @@ import SwiftUI
 struct MenuBarView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(LunaMissRecorder.enabledKey) private var recordMisses = false
+    @AppStorage(AppSettings.coverOriginalTextKey) private var coverOriginalText = false
+    @AppStorage(AppSettings.coverOriginalOpacityKey) private var coverOriginalOpacity = AppSettings.defaultCoverOriginalOpacity
     @AppStorage(AppSettings.autoHideLiveBorderKey) private var autoHideLiveBorder = false
     @State private var libraryStore = LunaLibraryStore.shared
     @State private var updateChecker = UpdateChecker.shared
@@ -26,15 +28,8 @@ struct MenuBarView: View {
                 menuDivider
             }
 
-            // 开始 / 停止实时翻译
-            menuRow(
-                id: "liveTranslate",
-                title: AppOrchestrator.shared.isLiveTranslating ? L10n.stopLiveTranslation : L10n.liveTranslateMenu,
-                shortcut: KeyboardShortcuts.getShortcut(for: .liveTranslate)?.description
-            ) {
-                dismiss()
-                AppOrchestrator.shared.toggleLiveTranslation()
-            }
+            // 开始 / 停止实时翻译（主按钮浅底高亮）
+            primaryLiveRow
 
             menuDivider
 
@@ -81,10 +76,39 @@ struct MenuBarView: View {
 
             menuDivider
 
-            // 自动隐藏框选边框 & 设置
+            // 译文盖住原文、自动隐藏框选边框 & 设置
+            menuRow(id: "coverOriginalText", title: L10n.coverOriginalText, checked: coverOriginalText) {
+                coverOriginalText.toggle()
+                AppOrchestrator.shared.refreshLiveSubtitleAppearance()
+            }
+            .help(L10n.coverOriginalTextDesc)
+
+            if coverOriginalText {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(L10n.coverOriginalOpacity)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(round(coverOriginalOpacity * 100)))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $coverOriginalOpacity, in: AppSettings.coverOriginalOpacityRange, step: 0.05)
+                        .controlSize(.small)
+                        .onChange(of: coverOriginalOpacity) { _, _ in
+                            AppOrchestrator.shared.refreshLiveSubtitleAppearance()
+                        }
+                }
+                .padding(.leading, 24)
+                .padding(.trailing, 10)
+                .padding(.vertical, 3)
+            }
+
             menuRow(id: "autoHideBorder", title: L10n.autoHideLiveBorder, checked: autoHideLiveBorder) {
                 autoHideLiveBorder.toggle()
             }
+            .help(L10n.autoHideLiveBorderDesc)
 
             menuRow(id: "settings", title: L10n.settingsMenu, shortcut: "⌘,") {
                 dismiss()
@@ -93,25 +117,8 @@ struct MenuBarView: View {
 
             menuDivider
 
-            if recordMisses {
-                menuRow(id: "feedbackCopy", title: L10n.feedbackCopy) {
-                    dismiss()
-                    AppOrchestrator.shared.copyLunaFeedback()
-                }
-            }
-
-            // 检查更新 / 发现新版本（蓝色 NEW 胶囊）
-            updateRow
-
-            menuRow(id: "contact", title: L10n.contactAuthor) {
-                dismiss()
-                AppOrchestrator.shared.showContact()
-            }
-
-            menuRow(id: "about", title: L10n.aboutApp) {
-                dismiss()
-                AppOrchestrator.shared.showAbout()
-            }
+            // 联系作者 / 获取更新（平时显示当前版本号，有新版时亮出蓝色 NEW 胶囊）
+            contactAndUpdateRow
 
             menuDivider
 
@@ -186,38 +193,94 @@ struct MenuBarView: View {
         }
     }
 
-    private var updateRow: some View {
-        let rowID = "checkUpdates"
+    private var primaryLiveRow: some View {
+        let rowID = "liveTranslate"
         let isHovered = hoveredID == rowID
+        let isLive = AppOrchestrator.shared.isLiveTranslating
+        let shortcut = KeyboardShortcuts.getShortcut(for: .liveTranslate)?.description
+
         return Button {
             dismiss()
-            updateChecker.checkManually()
+            AppOrchestrator.shared.toggleLiveTranslation()
         } label: {
-            HStack(spacing: 6) {
-                Color.clear.frame(width: 18, height: 1)
-                if let update = updateChecker.availableUpdate {
-                    Text(L10n.newVersionMenu(update.version))
-                        .font(.system(size: 13))
-                        .foregroundStyle(.primary)
-                    Text("NEW")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                } else {
-                    Text(L10n.checkUpdatesMenu)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.primary)
+            HStack(spacing: 0) {
+                ZStack {
+                    Circle()
+                        .fill(isLive ? Color.red : Color.accentColor)
+                        .frame(width: 7, height: 7)
                 }
-                Spacer()
+                .frame(width: 18, alignment: .leading)
+
+                Text(isLive ? L10n.stopLiveTranslation : L10n.liveTranslateMenu)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 8)
+
+                if let shortcut, !shortcut.isEmpty {
+                    Text(shortcut)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill((isLive ? Color.red : Color.accentColor).opacity(isHovered ? 0.18 : 0.11))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredID = hovering ? rowID : (hoveredID == rowID ? nil : hoveredID)
+        }
+    }
+
+    private var contactAndUpdateRow: some View {
+        let rowID = "contact"
+        let isHovered = hoveredID == rowID
+        let availableUpdate = updateChecker.availableUpdate
+
+        return Button {
+            dismiss()
+            AppOrchestrator.shared.showContact()
+        } label: {
+            HStack(spacing: 0) {
+                Color.clear.frame(width: 18, height: 1)
+
+                Text(L10n.contactAuthor)
+                    .font(.system(size: 13, weight: availableUpdate == nil ? .regular : .medium))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 8)
+
+                if let update = availableUpdate {
+                    Text("NEW v\(update.version)")
+                        .font(.system(size: 10, weight: .bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor, in: Capsule())
+                } else {
+                    Text("v\(AppVersion.version)")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                    .fill(
+                        availableUpdate != nil
+                            ? Color.accentColor.opacity(isHovered ? 0.14 : 0.08)
+                            : (isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                    )
             )
             .contentShape(Rectangle())
         }

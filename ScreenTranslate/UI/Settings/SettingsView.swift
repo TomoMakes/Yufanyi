@@ -9,30 +9,17 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @State private var settings = AppSettings.shared
     @State private var packManager = LanguagePackManager()
-    @State private var fontManager = FontManager.shared
     @State private var showDownloadAlert = false
     @State private var pendingDownloadCode: String?
     @State private var launchAtLogin = (SMAppService.mainApp.status == .enabled)
     @State private var isDownloading = false
     @State private var downloadStartTime: Date?
-    @State private var showRemoveFontAlert = false
-    @State private var fontToRemove: String?
-    @State private var downloadingFontIDs: Set<String> = []
-    @State private var showFontError = false
-    @State private var fontErrorMessage = ""
-    @State private var showAPIKeyError = false
-    @State private var previousFontName = "system"
-    @State private var isDownloadingFont = false
-    @State private var showFontDownloadConfirm = false
-    @State private var pendingCatalogFont: FontManager.CatalogFont?
-
-    // API Key 입력 상태
-    @State private var azureRegionInput = ""
 
     /// @AppStorage로 직접 관찰 — 시스템이 아이콘을 빼서 값이 바뀌어도 토글이 따라온다
     @AppStorage(AppSettings.showMenuBarIconKey) private var showMenuBarIcon = true
     @AppStorage(AppSettings.showHitRateInMenuBarKey) private var showHitRateInMenuBar = true
-    @AppStorage(AppSettings.autoHideLiveBorderKey) private var autoHideLiveBorder = false
+    @AppStorage(AppSettings.coverOriginalTextKey) private var coverOriginalText = false
+    @AppStorage(AppSettings.coverOriginalOpacityKey) private var coverOriginalOpacity = AppSettings.defaultCoverOriginalOpacity
     @AppStorage(AppSettings.lunaLookAlikeKey) private var lunaLookAlike = false
     @AppStorage(AppSettings.lunaFallbackTranslateKey) private var lunaFallbackTranslate = false
     @AppStorage(LunaMissRecorder.enabledKey) private var recordLunaMisses = false
@@ -40,21 +27,21 @@ struct SettingsView: View {
     @State private var showHideIconConfirm = false
     @State private var libraryStore = LunaLibraryStore.shared
     @State private var libraryToRemove: LunaLibraryStore.Library?
+    @State private var libraryForNameOverrides: LunaLibraryStore.Library?
     @State private var libraryImportError: String?
 
     var body: some View {
         TabView {
-            generalTab
-                .tabItem { Label(L10n.generalTab, systemImage: "gearshape") }
-            advancedTab
-                .tabItem { Label(L10n.advancedTab, systemImage: "slider.horizontal.3") }
+            commonTab
+                .tabItem { Label(L10n.generalTab, systemImage: "star") }
+            moreTab
+                .tabItem { Label(L10n.advancedTab, systemImage: "ellipsis.circle") }
         }
-        .frame(width: 480)
+        .frame(width: 500)
         .fixedSize(horizontal: false, vertical: true)
         .task {
             libraryStore.migrateLegacyPathIfNeeded()
             await packManager.refreshAllStatuses()
-            // 키가 없는 BYOK 엔진이 선택되어 있으면 Apple로 되돌린다
             let selected = settings.translationProviderName
             if !settings.canUse(selected) {
                 settings.translationProviderName = .apple
@@ -66,7 +53,7 @@ struct SettingsView: View {
                 isDownloading = true
                 downloadStartTime = Date()
                 Task {
-                    let downloadCode = pendingDownloadCode ?? settings.targetLanguageCode
+                    let downloadCode = pendingDownloadCode ?? normalizedSubtitleLanguageCode
                     let installedRef = packManager.findInstalledLanguage(excluding: downloadCode) ?? "en"
 
                     let source: Locale.Language
@@ -84,7 +71,7 @@ struct SettingsView: View {
                             text: " ", from: source, to: target
                         )
                     } catch {
-                        // 다운로드 프롬프트 표시 후 실패해도 상태 갱신
+                        // 下载弹窗结束后仍刷新一次系统语言包状态
                     }
                     await packManager.refreshAllStatuses()
                     isDownloading = false
@@ -96,44 +83,6 @@ struct SettingsView: View {
             if let code = pendingDownloadCode,
                let name = AppSettings.supportedLanguages.first(where: { $0.code == code })?.name {
                 Text(L10n.languagePackMessage(name: name))
-            }
-        }
-        .alert(L10n.removeFont, isPresented: $showRemoveFontAlert) {
-            Button(L10n.delete, role: .destructive) {
-                if let id = fontToRemove {
-                    fontManager.removeFont(id: id)
-                    if settings.popupFontName == id {
-                        settings.popupFontName = "system"
-                    }
-                }
-            }
-            Button(L10n.cancel, role: .cancel) {}
-        } message: {
-            if let id = fontToRemove,
-               let font = fontManager.installedFonts.first(where: { $0.id == id }) {
-                Text(L10n.removeFontConfirmation(name: font.displayName))
-            }
-        }
-        .alert(fontErrorMessage, isPresented: $showFontError) {
-            Button(L10n.confirm) {}
-        }
-        .alert(L10n.apiKeySaveFailed, isPresented: $showAPIKeyError) {
-            Button(L10n.confirm) {}
-        }
-        .alert(L10n.fontDownloadConfirmTitle, isPresented: $showFontDownloadConfirm) {
-            Button(L10n.download) {
-                guard let catalogFont = pendingCatalogFont else { return }
-                startFontDownload(catalogFont)
-            }
-            .keyboardShortcut(.defaultAction)
-            Button(L10n.cancel, role: .cancel) {
-                // 이전 폰트로 롤백
-                settings.popupFontName = previousFontName
-                pendingCatalogFont = nil
-            }
-        } message: {
-            if let font = pendingCatalogFont {
-                Text(L10n.fontDownloadConfirmMessage(name: font.name, size: formatBytes(font.sizeBytes)))
             }
         }
         .alert(L10n.hideMenuBarIconTitle, isPresented: $showHideIconConfirm) {
@@ -175,18 +124,17 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 일반 탭
+    // MARK: - 第 1 页：常用
 
-    private var generalTab: some View {
+    private var commonTab: some View {
         Form {
-            Section(L10n.lunaLibrarySection) {
-                Toggle(L10n.lunaUseToggle, isOn: $settings.useLunaPretranslation)
+            Section {
                 if libraryStore.libraries.isEmpty {
                     Text(L10n.lunaLibraryEmpty)
                         .foregroundStyle(.secondary)
                 }
                 ForEach(libraryStore.libraries) { library in
-                    HStack {
+                    HStack(spacing: 8) {
                         Button {
                             AppOrchestrator.shared.activateLunaLibrary(library)
                         } label: {
@@ -195,30 +143,46 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                         .help(L10n.lunaLibraryUse)
+
                         Text(library.name)
                             .lineLimit(1)
                             .truncationMode(.middle)
+
                         Spacer()
+
+                        Button(library.nameOverrides.isEmpty
+                               ? L10n.lunaNameButton
+                               : L10n.lunaNameButtonWithCount(library.nameOverrides.count)) {
+                            libraryForNameOverrides = library
+                        }
+                        .controlSize(.small)
+
                         Button(L10n.lunaLibraryRemove) {
                             libraryToRemove = library
                         }
+                        .controlSize(.small)
                     }
                 }
-                HStack {
-                    if !libraryStore.canImport {
-                        Text(L10n.lunaLibraryLimitNote(LunaLibraryStore.maxCount))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                HStack(spacing: 12) {
+                    Text(libraryStore.canImport
+                         ? L10n.lunaLibraryShortHelp
+                         : L10n.lunaLibraryLimitNote(LunaLibraryStore.maxCount))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button(L10n.lunaLibraryImport) {
                         importLunaLibrary()
                     }
                     .disabled(!libraryStore.canImport)
                 }
-                Text(L10n.lunaLibraryHelp)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            } header: {
+                HStack {
+                    Text(L10n.lunaLibraryMenuSection)
+                    Spacer()
+                    Text("\(libraryStore.libraries.count) / \(LunaLibraryStore.maxCount)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
             .alert(L10n.lunaLibraryRemoveTitle, isPresented: Binding(
                 get: { libraryToRemove != nil },
@@ -239,42 +203,135 @@ struct SettingsView: View {
             } message: {
                 Text(libraryImportError ?? "")
             }
+            .sheet(item: $libraryForNameOverrides) { library in
+                LunaNameOverridesSheet(libraryID: library.id)
+            }
 
-            Section(L10n.translationSection) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 4) {
-                        Text(L10n.targetLanguageLabel)
+            Section(L10n.subtitleAndControlsSection) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.subtitleScriptTitle)
+                        Text(L10n.subtitleScriptShortDesc)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                        Picker(L10n.targetLanguageLabel, selection: $settings.targetLanguageCode) {
-                            ForEach(AppSettings.supportedLanguages, id: \.code) { lang in
-                                Label {
-                                    Text(lang.name)
-                                } icon: {
-                                    languageStatusIcon(for: lang.code)
-                                }
-                                .tag(lang.code)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .onChange(of: settings.targetLanguageCode) { _, newValue in
-                            let status = packManager.languageStatuses[newValue]
-                            if status == .available {
-                                pendingDownloadCode = newValue
-                                showDownloadAlert = true
-                            }
-                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .help(L10n.targetLanguageHelp)
+                    Spacer()
+                    Picker(L10n.subtitleScriptTitle, selection: subtitleLanguageBinding) {
+                        Text(L10n.subtitleScriptHans).tag("zh-Hans")
+                        Text(L10n.subtitleScriptHant).tag("zh-Hant")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 176)
+                }
+
+                Stepper(value: $settings.subtitleFontSize, in: AppSettings.subtitleFontSizeRange, step: 1) {
+                    HStack {
+                        Text(L10n.popupFontSize)
+                        Spacer()
+                        Text("\(Int(settings.subtitleFontSize))pt")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .help(L10n.popupFontSizeDesc)
+                .onChange(of: settings.subtitleFontSize) { _, _ in
+                    AppOrchestrator.shared.refreshLiveSubtitleAppearance()
+                }
+
+                Toggle(isOn: $coverOriginalText) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.coverOriginalText)
+                        Text(L10n.coverOriginalTextDesc)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: coverOriginalText) { _, _ in
+                    AppOrchestrator.shared.refreshLiveSubtitleAppearance()
+                }
+
+                if coverOriginalText {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(L10n.coverOriginalOpacity)
+                            Spacer()
+                            Text("\(Int(round(coverOriginalOpacity * 100)))%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $coverOriginalOpacity, in: AppSettings.coverOriginalOpacityRange, step: 0.05)
+                            .onChange(of: coverOriginalOpacity) { _, _ in
+                                AppOrchestrator.shared.refreshLiveSubtitleAppearance()
+                            }
+                    }
+                }
+
+                KeyboardShortcuts.Recorder(L10n.liveTranslateShortcut, name: .liveTranslate)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+
+    // MARK: - 第 2 页：更多
+
+    private var moreTab: some View {
+        Form {
+            Section(L10n.recognitionAndFallbackSection) {
+                Toggle(isOn: $lunaLookAlike) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.lunaLookAlikeToggle)
+                        Text(L10n.lunaLookAlikeDesc)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle(isOn: $lunaFallbackTranslate) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.lunaFallbackToggle)
+                        Text(L10n.lunaFallbackDesc)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: lunaFallbackTranslate) { _, enabled in
+                    guard enabled else { return }
+                    promptLanguagePackIfNeeded(for: normalizedSubtitleLanguageCode)
                 }
             }
 
-            Section(L10n.shortcutSection) {
-                KeyboardShortcuts.Recorder(L10n.liveTranslateShortcut, name: .liveTranslate)
+            Section(L10n.missFeedbackSection) {
+                Toggle(isOn: $recordLunaMisses) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.missRecordToggle)
+                        Text(L10n.missRecordDesc)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button(feedbackCopied ? L10n.feedbackCopied : L10n.feedbackCopy) {
+                        AppOrchestrator.shared.copyLunaFeedback()
+                        feedbackCopied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            feedbackCopied = false
+                        }
+                    }
+                    Button(L10n.feedbackOpenFolder) {
+                        AppOrchestrator.shared.openMissFolder()
+                    }
+                    Spacer()
+                    Text(L10n.feedbackShortHelp)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            Section(L10n.appSection) {
+            Section(L10n.appAndMenuBarSection) {
                 Picker(L10n.appLanguageLabel, selection: $settings.appLanguage) {
                     Text("简体中文").tag("zh-Hans")
                     Text("繁體中文").tag("zh-Hant")
@@ -299,16 +356,6 @@ struct SettingsView: View {
                         }
                     }
 
-                Toggle(isOn: menuBarIconBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.showMenuBarIcon)
-                        Text(showMenuBarIcon ? L10n.menuBarIconDesc : L10n.menuBarIconHiddenDesc)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .help(L10n.showMenuBarIconHelp)
-
                 Toggle(isOn: $showHitRateInMenuBar) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L10n.showHitRateInMenuBar)
@@ -319,17 +366,17 @@ struct SettingsView: View {
                 }
                 .disabled(!showMenuBarIcon)
 
-                Toggle(isOn: $autoHideLiveBorder) {
+                Toggle(isOn: menuBarIconBinding) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.autoHideLiveBorder)
-                        Text(L10n.autoHideLiveBorderDesc)
+                        Text(L10n.showMenuBarIcon)
+                        Text(showMenuBarIcon ? L10n.menuBarIconDesc : L10n.menuBarIconHiddenDesc)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+                .help(L10n.showMenuBarIconHelp)
 
-                // macOS 26부터 시스템 설정에서 앱별로 메뉴바 아이콘을 끌 수 있다.
-                // 앱은 그 상태를 알 수 없으므로(메뉴바 항목 창을 제어 센터가 소유) 바로가기만 둔다.
+                // macOS 26 起系统控制中心允许用户单独隐藏某个 App 的菜单栏图标
                 if #available(macOS 26, *) {
                     if showMenuBarIcon {
                         Button(L10n.menuBarIconMissing) {
@@ -340,7 +387,7 @@ struct SettingsView: View {
                     }
                 }
 
-                // 메뉴바 메뉴에만 있던 항목 — 아이콘을 숨겨도 여기서 닿을 수 있어야 한다
+                // 菜单栏图标被隐藏时，这里仍保留关于和退出入口
                 HStack {
                     Button(L10n.aboutApp) {
                         AppOrchestrator.shared.showAbout()
@@ -356,73 +403,33 @@ struct SettingsView: View {
         .scrollDisabled(true)
     }
 
-    // MARK: - 고급 탭
+    // MARK: - Helpers
 
-    private var advancedTab: some View {
-        Form {
-            Section(L10n.lunaLibrarySection) {
-                Toggle(isOn: $lunaLookAlike) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.lunaLookAlikeToggle)
-                        Text(L10n.lunaLookAlikeDesc)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Toggle(isOn: $lunaFallbackTranslate) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.lunaFallbackToggle)
-                        Text(L10n.lunaFallbackDesc)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Toggle(isOn: $recordLunaMisses) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.missRecordToggle)
-                        Text(L10n.missRecordDesc)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                HStack {
-                    Button(feedbackCopied ? L10n.feedbackCopied : L10n.feedbackCopy) {
-                        AppOrchestrator.shared.copyLunaFeedback()
-                        feedbackCopied = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(2))
-                            feedbackCopied = false
-                        }
-                    }
-                    Button(L10n.feedbackOpenFolder) {
-                        AppOrchestrator.shared.openMissFolder()
-                    }
-                    Spacer()
-                }
-                Text(L10n.feedbackHelp)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section(L10n.popupSection) {
-                Stepper(value: $settings.popupFontSize, in: 11...20, step: 1) {
-                    HStack {
-                        Text(L10n.popupFontSize)
-                        Spacer()
-                        Text("\(Int(settings.popupFontSize))pt")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .help(L10n.popupFontSizeDesc)
-
-
-            }
-
-        }
-        .formStyle(.grouped)
-        .scrollDisabled(true)
+    private var normalizedSubtitleLanguageCode: String {
+        settings.shouldConvertLunaSubtitleToTraditional ? "zh-Hant" : "zh-Hans"
     }
 
-    // MARK: - Helpers
+    private var subtitleLanguageBinding: Binding<String> {
+        Binding(
+            get: { normalizedSubtitleLanguageCode },
+            set: { newValue in
+                let code = (newValue == "zh-Hant") ? "zh-Hant" : "zh-Hans"
+                settings.targetLanguageCode = code
+                settings.lunaSubtitleScript = .followTargetLanguage
+                AppOrchestrator.shared.refreshLiveSubtitleScript()
+                if lunaFallbackTranslate {
+                    promptLanguagePackIfNeeded(for: code)
+                }
+            }
+        )
+    }
+
+    private func promptLanguagePackIfNeeded(for code: String) {
+        if packManager.languageStatuses[code] == .available {
+            pendingDownloadCode = code
+            showDownloadAlert = true
+        }
+    }
 
     private func importLunaLibrary() {
         let panel = NSOpenPanel()
@@ -439,7 +446,7 @@ struct SettingsView: View {
         }
     }
 
-    /// 끌 때는 바로 숨기지 않고 확인창을 띄운다 — 되돌아오는 길을 알려줄 유일한 순간이다
+    /// 隐藏图标前弹出确认，避免用户找不到入口
     private var menuBarIconBinding: Binding<Bool> {
         Binding(
             get: { showMenuBarIcon },
@@ -453,7 +460,7 @@ struct SettingsView: View {
         )
     }
 
-    /// 단축키가 비어 있는 기능이 있으면 아이콘 없이는 실행할 수 없다고 덧붙인다
+    /// 若实时翻译未绑定快捷键，提醒用户隐藏图标后需重新打开 App 才能进设置
     private var hideMenuBarIconMessage: String {
         let missing = MenuBarIconPolicy.featuresWithoutShortcut(
             hasScreenTranslateShortcut: KeyboardShortcuts.getShortcut(for: .translate) != nil,
@@ -469,113 +476,5 @@ struct SettingsView: View {
     private func openSystemMenuBarSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") else { return }
         NSWorkspace.shared.open(url)
-    }
-
-    private func handleFontSelection(oldValue: String, newValue: String) {
-        // 다운로드 중이면 무시 (Picker .id() 리빌드에 의한 재트리거 방지)
-        guard !isDownloadingFont else { return }
-
-        // 이미 설치된 폰트이면 바로 적용
-        if newValue == "system" || fontManager.installedFonts.contains(where: { $0.id == newValue }) {
-            return
-        }
-
-        // 미설치 카탈로그 폰트 → 확인 팝업
-        guard let catalogFont = fontManager.catalogFonts.first(where: { $0.id == newValue }) else {
-            return
-        }
-
-        previousFontName = oldValue
-        pendingCatalogFont = catalogFont
-        showFontDownloadConfirm = true
-    }
-
-    private func startFontDownload(_ catalogFont: FontManager.CatalogFont) {
-        isDownloadingFont = true
-        downloadingFontIDs.insert(catalogFont.id)
-
-        Task {
-            do {
-                try await fontManager.downloadFont(catalogFont)
-            } catch {
-                settings.popupFontName = previousFontName
-                fontErrorMessage = L10n.fontDownloadFailed
-                showFontError = true
-            }
-            isDownloadingFont = false
-            downloadingFontIDs.remove(catalogFont.id)
-            pendingCatalogFont = nil
-        }
-    }
-
-    private func importFontFromFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.font]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = L10n.fontSelectMessage
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        let countBefore = fontManager.installedFonts.count
-        do {
-            try fontManager.importFont(from: url)
-            // Select the newly added font
-            if fontManager.installedFonts.count > countBefore,
-               let newFont = fontManager.installedFonts.last {
-                settings.popupFontName = newFont.id
-            }
-        } catch {
-            fontErrorMessage = L10n.fontImportFailed
-            showFontError = true
-        }
-    }
-
-    private func formatBytes(_ bytes: Int) -> String {
-        let mb = Double(bytes) / 1_000_000
-        return String(format: "%.1fMB", mb)
-    }
-
-
-    private func engineDescription(for engine: TranslationEngine) -> String {
-        switch engine {
-        case .apple: return L10n.engineDescApple
-        case .deepl: return L10n.engineDescDeepL
-        case .google: return L10n.engineDescGoogle
-        case .azure: return L10n.engineDescAzure
-        }
-    }
-
-    @ViewBuilder
-    private func engineStatusIcon(ready: Bool) -> some View {
-        if ready {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .accessibilityLabel(L10n.engineReady)
-        } else {
-            Image(systemName: "key")
-                .foregroundStyle(.orange)
-                .accessibilityLabel(L10n.engineNeedsKey)
-        }
-    }
-
-    @ViewBuilder
-    private func languageStatusIcon(for code: String) -> some View {
-        switch packManager.languageStatuses[code] {
-        case .installed:
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .accessibilityLabel(L10n.statusInstalled)
-        case .available:
-            Image(systemName: "arrow.down.circle")
-                .foregroundStyle(.orange)
-                .accessibilityLabel(L10n.statusDownloadable)
-        case .unsupported:
-            Image(systemName: "xmark.circle")
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(L10n.statusUnsupported)
-        case .none:
-            EmptyView()
-        }
     }
 }

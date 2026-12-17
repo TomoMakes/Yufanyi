@@ -20,17 +20,110 @@ nonisolated struct OCRResult: Sendable {
         self.blocks = blocks
     }
 
+    /// 单行原文在识别区域内的归一化位置（左上角原点 0...1），以及所属段落与字数权重。
+    nonisolated struct DialogueLineLayout: Equatable, Sendable {
+        var normalizedRect: CGRect
+        var paragraphIndex: Int
+        var weight: Int
+    }
+
     /// Keep soft wraps separate from spatial paragraph boundaries for Luna only.
     var dialogueText: String {
-        guard !blocks.isEmpty else { return text }
-        let cleaned = Self.dialogueBlocks(blocks)
-        guard !cleaned.isEmpty else { return text }
+        let grouped = Self.groupedDialogueBlocks(blocks)
+        guard !grouped.isEmpty else {
+            return text.components(separatedBy: "\n")
+                .map { Self.strippingTrailingCursor($0) }
+                .joined(separator: "\n")
+        }
+        var result = grouped[0].block.text
+        for item in grouped.dropFirst() {
+            if item.startsNewParagraph {
+                result += "\n\n"
+            } else {
+                result += item.sameRowAsPrevious ? " " : "\n"
+            }
+            result += item.block.text
+        }
+        return result
+    }
+
+    /// 返回与 `dialogueText` 对应的各视觉行归一化位置（左上角原点 0...1），供「译文盖住原文」逐行贴合盖住用。
+    func dialogueLineLayouts(imageSize: CGSize) -> [DialogueLineLayout] {
+        guard imageSize.width > 0, imageSize.height > 0 else { return [] }
+        let grouped = Self.groupedDialogueBlocks(blocks)
+        guard !grouped.isEmpty else { return [] }
+
+        var rows: [(box: CGRect, paragraphIndex: Int, weight: Int)] = []
+        for item in grouped {
+            let trimmed = item.block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let weight = max(1, trimmed.count)
+            if item.sameRowAsPrevious, !item.startsNewParagraph, let lastIndex = rows.indices.last {
+                rows[lastIndex].box = rows[lastIndex].box.union(item.block.boundingBox)
+                rows[lastIndex].weight += weight
+            } else {
+                rows.append((item.block.boundingBox, item.paragraphIndex, weight))
+            }
+        }
+
+        return rows.compactMap { row in
+            let box = row.box
+            guard box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite,
+                  box.width > 0, box.height > 0 else { return nil }
+            let nx = min(max(box.minX / imageSize.width, 0), 1)
+            let nw = min(max(box.width / imageSize.width, 0), 1 - nx)
+            // Vision boundingBox 原点在左下角；转换为左上角原点供界面排版使用
+            let ny = min(max((imageSize.height - box.maxY) / imageSize.height, 0), 1)
+            let nh = min(max(box.height / imageSize.height, 0), 1 - ny)
+            guard nw > 0, nh > 0 else { return nil }
+            return DialogueLineLayout(
+                normalizedRect: CGRect(x: nx, y: ny, width: nw, height: nh),
+                paragraphIndex: row.paragraphIndex,
+                weight: row.weight
+            )
+        }
+    }
+
+    private struct GroupedDialogueBlock {
+        var block: OCRTextBlock
+        var paragraphIndex: Int
+        var startsNewParagraph: Bool
+        var sameRowAsPrevious: Bool
+    }
+
+    private static func groupedDialogueBlocks(_ rawBlocks: [OCRTextBlock]) -> [GroupedDialogueBlock] {
+        guard !rawBlocks.isEmpty else { return [] }
+        let cleaned = Self.dialogueBlocks(rawBlocks)
+        guard !cleaned.isEmpty else { return [] }
         let blocks = Self.horizontalReadingOrder(cleaned)
-        var result = blocks[0].text
+        // 检测画面上是否存在紧凑的段内自动换行（如 NVL 全屏文字游戏里段内行距极小、段间留整行空白）
+        let hasTightWraps: Bool = {
+            guard blocks.count >= 2 else { return false }
+            for index in blocks.indices.dropFirst() {
+                let prev = blocks[index - 1].boundingBox
+                let curr = blocks[index].boundingBox
+                let maxH = max(prev.height, curr.height)
+                let minH = min(prev.height, curr.height)
+                guard minH > 0 else { continue }
+                let sameRow = abs(prev.midY - curr.midY) < maxH * 0.5
+                if !sameRow, prev.minY - curr.maxY < minH * 0.40 {
+                    return true
+                }
+            }
+            return false
+        }()
+        var paragraphIndex = 0
+        var accumulated = blocks[0].text
+        var result = [GroupedDialogueBlock(
+            block: blocks[0],
+            paragraphIndex: 0,
+            startsNewParagraph: false,
+            sameRowAsPrevious: false
+        )]
         for index in blocks.indices.dropFirst() {
             let previous = blocks[index - 1].boundingBox
             let current = blocks[index].boundingBox
             let height = max(previous.height, current.height)
+            let refHeight = max(1, min(previous.height, current.height))
             let verticalGap = previous.minY - current.maxY
             let horizontalOverlap = min(previous.maxX, current.maxX) - max(previous.minX, current.minX)
             let sameRow = abs(previous.midY - current.midY) < height * 0.5
@@ -40,13 +133,24 @@ nonisolated struct OCRResult: Sendable {
             let startsQuote = next.first == "「" || next.first == "『"
             let speakerLabel = previousText.count <= 20
                 && !previousText.contains(where: { "。！？.!?「」『』".contains($0) }) && startsQuote
-            let openQuotes = result.filter { "「『".contains($0) }.count
-                - result.filter { "」』".contains($0) }.count
+            let openQuotes = accumulated.filter { "「『".contains($0) }.count
+                - accumulated.filter { "」』".contains($0) }.count
             let continuesQuote = openQuotes > 0 && next.first != "「"
-            let paragraph = (verticalGap > height * 0.9 || separateColumn)
-                && !speakerLabel && !continuesQuote
-            result += paragraph ? "\n\n" : (sameRow ? " " : "\n")
-            result += blocks[index].text
+            let previousEndsSentence = previousText.last.map { "。！？!?」』）)…―─—、".contains($0) } ?? false
+            // NVL 长独白跨多段共用一对引号时，段间有整行大空白且上段已句末落笔，应按视觉分段切开，避免把已翻好的前几段和正在打字的下一段粘死在一起
+            let blankLineInsideNVLQuote = continuesQuote && hasTightWraps
+                && verticalGap > refHeight * 0.72 && previousEndsSentence
+            let paragraph = ((verticalGap > refHeight * 0.65 || separateColumn)
+                && !speakerLabel && !continuesQuote) || blankLineInsideNVLQuote
+            if paragraph { paragraphIndex += 1 }
+            accumulated += paragraph ? "\n\n" : (sameRow ? " " : "\n")
+            accumulated += blocks[index].text
+            result.append(GroupedDialogueBlock(
+                block: blocks[index],
+                paragraphIndex: paragraphIndex,
+                startsNewParagraph: paragraph,
+                sameRowAsPrevious: sameRow
+            ))
         }
         return result
     }
@@ -68,9 +172,30 @@ nonisolated struct OCRResult: Sendable {
         return result
     }
 
-    /// Blocks Luna reads: noise removed, then one row split by Vision glued back.
+    /// Blocks Luna reads: noise removed, then one row split by Vision glued back,
+    /// and rotating click-wait cursor glyphs (* / ＊ / ※ / ✦ / ▼ etc.) stripped from line ends.
     static func dialogueBlocks(_ blocks: [OCRTextBlock]) -> [OCRTextBlock] {
-        withoutNestedDuplicates(mergedSameRowBlocks(cleanedDialogueBlocks(blocks)))
+        withoutNestedDuplicates(mergedSameRowBlocks(cleanedDialogueBlocks(blocks))).map { block in
+            let stripped = Self.strippingTrailingCursor(block.text)
+            let strippedAlternates = block.alternates.map { Self.strippingTrailingCursor($0) }
+            guard stripped != block.text || strippedAlternates != block.alternates else { return block }
+            return OCRTextBlock(text: stripped, boundingBox: block.boundingBox, alternates: strippedAlternates)
+        }
+    }
+
+    private static let trailingCursorGlyphs = Set("*＊※✦✧★☆✴✳▼▽◆◇❖")
+
+    /// 去掉行尾旋转/闪烁的翻页等待光标（如 ✴ 被 Vision 轮流读成 * / ＊ / ※ / 无符号），
+    /// 避免同一句静止画面因为光标角度变化而反复抖动、卡死稳定器。
+    static func strippingTrailingCursor(_ text: String) -> String {
+        let result = text.trimmingCharacters(in: CharacterSet(charactersIn: " \t　"))
+        guard let last = result.last, trailingCursorGlyphs.contains(last) else { return text }
+        // 连续两个以上相同符号（如 "***" 消音）保留不删
+        let withoutLast = result.dropLast()
+        if withoutLast.last == last { return text }
+        let prefix = String(withoutLast).trimmingCharacters(in: CharacterSet(charactersIn: " \t　"))
+        guard letterCount(prefix) >= 2 else { return text }
+        return prefix
     }
 
     /// Money Parasite 2026-11-14: a wide gap inside one line (（……あれ？　もしかして…）) made
@@ -191,6 +316,8 @@ nonisolated struct OCRResult: Sendable {
         var kept = blocks.filter { block in
             let text = trimmed(block), box = block.boundingBox
             if text.isEmpty { return false }
+            // 单独成块的翻页光标图标（如旋转四角星被 Vision 单独认成 "*" / "※"）直接丢弃
+            if letterCount(text) == 0 && text.allSatisfy({ Self.trailingCursorGlyphs.contains($0) }) { return false }
             // Tiny letter-less speck off every dialogue row (e.g. "3？" read from a
             // background sign once OCR is fixed to Japanese). Narrower than one glyph,
             // so a real 「……」 line is never dropped.

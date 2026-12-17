@@ -56,4 +56,30 @@ import Testing
         ])
         #expect(result.dialogueText == "「大丈夫よ。言ったでしょう？喬さんは\n私に手を上げたりしないわ」")
     }
+
+    @Test func trailingClickWaitCursorsAreStrippedWhileCensorshipAsterisksStay() {
+        let result = OCRResult(text: "", detectedLanguage: nil, confidence: 1, blocks: [
+            block("本当に、いつもと変わらぬ優しい声だった。*", x: 40, y: 300, width: 1100, height: 70),
+            block("方が真実だと誤認した、一個人の主観なのです』※", x: 40, y: 180, width: 1200, height: 70),
+            // 单独成块的旋转小星星应直接过滤
+            block("※", x: 1280, y: 180, width: 50, height: 50),
+        ])
+        #expect(result.dialogueText == "本当に、いつもと変わらぬ優しい声だった。\n\n方が真実だと誤認した、一個人の主観なのです』")
+        // 连续星号（如消音 ***）与句首 ※ 注释保留不删
+        #expect(OCRResult.strippingTrailingCursor("「そんな***な」") == "「そんな***な」")
+        #expect(OCRResult.strippingTrailingCursor("※これは注釈です") == "※これは注釈です")
+    }
+
+    @Test func nvlBlankLineInsideOpenQuoteSeparatesParagraphsWhenTightWrapsExist() {
+        // 模拟 DistortedCode 跨段长对白：段内紧贴换行（gap=0），段间留一整行空白（gap≈1.0h）
+        let result = OCRResult(text: "", detectedLanguage: nil, confidence: 1, blocks: [
+            block("「だからこそ話す事が大事なんです。僕はその為に言葉があるのだ", x: 30, y: 800, width: 1600, height: 70),
+            block("と思ってます。", x: 30, y: 730, width: 400, height: 70),
+            block("相手だけじゃなく自分も話す事でお互いに見えているものを確認し", x: 30, y: 590, width: 1600, height: 70),
+            block("合う。", x: 30, y: 520, width: 200, height: 70),
+        ])
+        #expect(result.dialogueText == "「だからこそ話す事が大事なんです。僕はその為に言葉があるのだ\nと思ってます。\n\n相手だけじゃなく自分も話す事でお互いに見えているものを確認し\n合う。")
+        let layouts = result.dialogueLineLayouts(imageSize: CGSize(width: 1900, height: 950))
+        #expect(layouts.map(\.paragraphIndex) == [0, 0, 1, 1])
+    }
 }

@@ -83,14 +83,16 @@ final class AppSettings {
     }
 
     // MARK: - Luna pretranslation (Live Translate)
+    /// 预翻译 for Mac：始终使用预翻译库，不再提供关闭开关（2026-12-15 定）；
+    /// 漏翻时需要机翻补位，统一由「未命中时用 Apple 翻译兜底」控制。
     var useLunaPretranslation: Bool {
         get {
             access(keyPath: \.useLunaPretranslation)
-            return UserDefaults.standard.bool(forKey: "com.screentranslate.useLunaPretranslation")
+            return true
         }
         set {
             withMutation(keyPath: \.useLunaPretranslation) {
-                UserDefaults.standard.set(newValue, forKey: "com.screentranslate.useLunaPretranslation")
+                UserDefaults.standard.set(true, forKey: "com.screentranslate.useLunaPretranslation")
             }
         }
     }
@@ -192,6 +194,35 @@ final class AppSettings {
         }
     }
 
+    // MARK: - Live Subtitle Font Size
+
+    nonisolated static let subtitleFontSizeKey = "com.yufanyi.subtitleFontSize"
+    nonisolated static let subtitleFontSizeRange: ClosedRange<CGFloat> = 14.0...26.0
+    nonisolated static let defaultSubtitleFontSize: CGFloat = 19.0
+
+    /// 实时字幕实际字号（设置里显示多少 pt，屏幕上就画多少 pt；免费版上限 26pt）。
+    /// 若老版本存过旧的 popupFontSize（旧版渲染时偷偷 +6），自动按 +6 迁移保持视觉大小不变。
+    var subtitleFontSize: CGFloat {
+        get {
+            access(keyPath: \.subtitleFontSize)
+            let saved = UserDefaults.standard.double(forKey: Self.subtitleFontSizeKey)
+            if saved > 0 {
+                return min(max(CGFloat(saved), Self.subtitleFontSizeRange.lowerBound), Self.subtitleFontSizeRange.upperBound)
+            }
+            let legacy = UserDefaults.standard.double(forKey: "com.screentranslate.popupFontSize")
+            if legacy > 0 {
+                return min(max(CGFloat(legacy) + 6.0, Self.subtitleFontSizeRange.lowerBound), Self.subtitleFontSizeRange.upperBound)
+            }
+            return Self.defaultSubtitleFontSize
+        }
+        set {
+            let clamped = min(max(newValue, Self.subtitleFontSizeRange.lowerBound), Self.subtitleFontSizeRange.upperBound)
+            withMutation(keyPath: \.subtitleFontSize) {
+                UserDefaults.standard.set(Double(clamped), forKey: Self.subtitleFontSizeKey)
+            }
+        }
+    }
+
     // MARK: - Popup Font Size
 
     var popupFontSize: CGFloat {
@@ -276,6 +307,43 @@ final class AppSettings {
         }
     }
 
+    // MARK: - 译文盖住原文
+
+    /// 实时翻译时把中文字幕直接盖在框选的原文位置上（默认关闭，显示在框选区外侧）
+    nonisolated static let coverOriginalTextKey = "com.yufanyi.coverOriginalText"
+    /// 盖住原文模式下的遮罩不透明度（0.35...1.0，默认 0.75，避免过黑盖死游戏画面）
+    nonisolated static let coverOriginalOpacityKey = "com.yufanyi.coverOriginalOpacity"
+    nonisolated static let coverOriginalOpacityRange: ClosedRange<Double> = 0.35...1.0
+    nonisolated static let defaultCoverOriginalOpacity: Double = 0.75
+
+    var coverOriginalText: Bool {
+        get {
+            access(keyPath: \.coverOriginalText)
+            return UserDefaults.standard.bool(forKey: Self.coverOriginalTextKey)
+        }
+        set {
+            withMutation(keyPath: \.coverOriginalText) {
+                UserDefaults.standard.set(newValue, forKey: Self.coverOriginalTextKey)
+            }
+        }
+    }
+
+    var coverOriginalOpacity: Double {
+        get {
+            access(keyPath: \.coverOriginalOpacity)
+            guard let stored = UserDefaults.standard.object(forKey: Self.coverOriginalOpacityKey) as? Double else {
+                return Self.defaultCoverOriginalOpacity
+            }
+            return min(max(stored, Self.coverOriginalOpacityRange.lowerBound), Self.coverOriginalOpacityRange.upperBound)
+        }
+        set {
+            let clamped = min(max(newValue, Self.coverOriginalOpacityRange.lowerBound), Self.coverOriginalOpacityRange.upperBound)
+            withMutation(keyPath: \.coverOriginalOpacity) {
+                UserDefaults.standard.set(clamped, forKey: Self.coverOriginalOpacityKey)
+            }
+        }
+    }
+
     // MARK: - 形近字容错
 
     /// 预翻译匹配时把认错的形近字（仁/化、つ/っ、ー/一 等）换回来再查。
@@ -296,6 +364,35 @@ final class AppSettings {
             withMutation(keyPath: \.lunaFallbackTranslate) {
                 UserDefaults.standard.set(newValue, forKey: Self.lunaFallbackTranslateKey)
             }
+        }
+    }
+
+    // MARK: - 预翻译字幕简繁
+
+    nonisolated static let lunaSubtitleScriptKey = "com.yufanyi.lunaSubtitleScript"
+
+    var lunaSubtitleScript: LunaSubtitleScript {
+        get {
+            access(keyPath: \.lunaSubtitleScript)
+            let raw = UserDefaults.standard.string(forKey: Self.lunaSubtitleScriptKey) ?? LunaSubtitleScript.followTargetLanguage.rawValue
+            return LunaSubtitleScript(rawValue: raw) ?? .followTargetLanguage
+        }
+        set {
+            withMutation(keyPath: \.lunaSubtitleScript) {
+                UserDefaults.standard.set(newValue.rawValue, forKey: Self.lunaSubtitleScriptKey)
+            }
+        }
+    }
+
+    /// 当前实时翻译是否应将预翻译字幕（含未命中/前缀标记）转为繁体中文
+    var shouldConvertLunaSubtitleToTraditional: Bool {
+        switch lunaSubtitleScript {
+        case .followTargetLanguage:
+            return targetLanguageCode == "zh-Hant"
+        case .original:
+            return false
+        case .traditional:
+            return true
         }
     }
 
