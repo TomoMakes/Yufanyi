@@ -13,6 +13,8 @@
 
 [下载最新版本](https://github.com/TomoMakes/Yufanyi/releases) · [使用说明](guide/使用说明.txt)
 
+觉得好用的话，点个 ⭐ Star 支持一下，是我继续更新的动力~
+
 </div>
 
 ---
